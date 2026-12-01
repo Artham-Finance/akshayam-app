@@ -12,14 +12,17 @@ interface Month {
 }
 
 /**
- * The direct-method cash statement. Actual months are the ledger's and read only; every forecast
- * cell of a company's statement is an input - it starts from the budget (or nil) and can be keyed
- * over, and is saved as soon as it is left. Emptying a cell puts the budget figure back. Receipts
- * from customers are a sum of their verticals; open the line to key each one.
+ * The direct-method cash flow statement, in two tables. "actual" has every month of the year and is
+ * the ledger's, read only: a month not yet posted is empty. "forecast" has only the months after the
+ * last posted one, opening on that month's closing cash; every cell of a company's forecast is an
+ * input - it starts from the budget (or nil) and can be keyed over, and is saved as soon as it is
+ * left. Emptying a cell puts the budget figure back. Receipts from customers are a sum of their
+ * verticals; open the line to key each one.
  */
 export function CashStatementTable({
+  mode,
   fy,
-  months,
+  months: allMonths,
   layout,
   values: initialValues,
   defaults,
@@ -27,15 +30,22 @@ export function CashStatementTable({
   openingCash,
   editable,
 }: {
+  mode: "actual" | "forecast";
   fy: number;
   months: Month[];
   layout: CashRow[];
   values: LineValues;
   defaults: LineValues;
   edited: Record<string, string[]>;
+  /** the cash the first month shown opens on */
   openingCash: number;
   editable: boolean;
 }) {
+  // The forecast table has the forecast months alone; the actual table keeps all twelve, and a
+  // month not yet posted is left empty in it.
+  const forecastMode = mode === "forecast";
+  const months = useMemo(() => (forecastMode ? allMonths.filter((m) => m.forecast) : allMonths), [allMonths, forecastMode]);
+  const live = (m: Month) => (forecastMode ? true : !m.forecast);
   const [values, setValues] = useState<LineValues>(initialValues);
   const [edited, setEdited] = useState<Record<string, Set<string>>>(
     Object.fromEntries(Object.entries(initialEdited).map(([k, v]) => [k, new Set(v)])),
@@ -44,13 +54,12 @@ export function CashStatementTable({
   const [saving, setSaving] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const keys = useMemo(() => months.map((m) => m.key), [months]);
-  const actualKeys = months.filter((m) => !m.forecast).map((m) => m.key);
-  const forecastKeys = months.filter((m) => m.forecast).map((m) => m.key);
+  // the months the figures are worked out for
+  const keys = useMemo(() => months.filter((m) => (forecastMode ? true : !m.forecast)).map((m) => m.key), [months, forecastMode]);
   const { resolved, totals } = useMemo(() => computeTotals(layout, values, keys), [layout, values, keys]);
   const balances = useMemo(() => cashBalances(openingCash, totals.net_change, keys), [openingCash, totals, keys]);
 
-  const sum = (series: Record<string, number>, over: string[]) => over.reduce((s, k) => s + (series[k] ?? 0), 0);
+  const total = (series: Record<string, number>) => keys.reduce((s, k) => s + (series[k] ?? 0), 0);
   const fmt = (n: number) => (Math.abs(n) < 0.5 ? "-" : moneySigned(n));
 
   async function save(code: string, key: string, raw: string) {
@@ -87,7 +96,7 @@ export function CashStatementTable({
     }
   }
 
-  const colSpan = months.length + 4;
+  const colSpan = months.length + 2;
   const head =
     "border-b border-line bg-surface-sunk px-2 py-2 text-right text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-faint";
   const cellBase = "border-b border-line px-2 py-1.5 text-right text-[12.5px] num whitespace-nowrap";
@@ -97,28 +106,22 @@ export function CashStatementTable({
       {error && (
         <p className="mb-2 rounded-md border border-negative/25 bg-negative-tint px-3 py-2 text-[12.5px] text-negative">{error}</p>
       )}
-      <div className="table-frame overflow-x-auto">
+      <div className="table-frame overflow-x-auto" data-export-covered>
         <table className="w-full min-w-max border-collapse">
           <thead>
             <tr>
               <th className={clsx(head.replace("text-right", "text-left"), "sticky left-0 z-10 min-w-[300px]")}>In rupees</th>
               {months.map((m) => (
-                <th key={m.key} className={clsx(head, m.forecast && "bg-navy-tint text-navy")}>
+                <th key={m.key} className={clsx(head, forecastMode && "bg-navy-tint text-navy")}>
                   {m.label}
-                  <div className="text-[9.5px] font-medium normal-case tracking-normal">{m.forecast ? "Forecast" : "Actual"}</div>
+                  <div className="text-[9.5px] font-medium normal-case tracking-normal">
+                    {forecastMode ? "Forecast" : live(m) ? "Actual" : "Not yet posted"}
+                  </div>
                 </th>
               ))}
-              <th className={clsx(head, "border-l border-line-strong")}>
-                Actual
-                <div className="text-[9.5px] font-medium normal-case tracking-normal">to date</div>
-              </th>
-              <th className={clsx(head, "bg-navy-tint text-navy")}>
-                Forecast
-                <div className="text-[9.5px] font-medium normal-case tracking-normal">balance of year</div>
-              </th>
-              <th className={head}>
-                Full year
-                <div className="text-[9.5px] font-medium normal-case tracking-normal">actual + forecast</div>
+              <th className={clsx(head, "border-l border-line-strong", forecastMode && "bg-navy-tint text-navy")}>
+                {forecastMode ? "Forecast" : "Actual"}
+                <div className="text-[9.5px] font-medium normal-case tracking-normal">{forecastMode ? "total" : "to date"}</div>
               </th>
             </tr>
           </thead>
@@ -127,10 +130,10 @@ export function CashStatementTable({
               label="Opening cash"
               series={balances.opening}
               months={months}
+              live={live}
+              forecastMode={forecastMode}
               fmt={fmt}
-              actual={balances.opening[keys[0]]}
-              forecast={forecastKeys.length ? balances.opening[forecastKeys[0]] : null}
-              full={balances.opening[keys[0]]}
+              summary={keys.length ? balances.opening[keys[0]] : openingCash}
               cellBase={cellBase}
             />
             {layout.map((row, i) => {
@@ -160,11 +163,9 @@ export function CashStatementTable({
                       {row.label}
                     </td>
                     {months.map((m) => (
-                      <td key={m.key} className={clsx(cellBase, m.forecast && "bg-navy-tint/40")}>{fmt(series[m.key])}</td>
+                      <td key={m.key} className={clsx(cellBase, forecastMode && "bg-navy-tint/40")}>{live(m) ? fmt(series[m.key]) : "-"}</td>
                     ))}
-                    <td className={clsx(cellBase, "border-l border-line-strong")}>{fmt(sum(series, actualKeys))}</td>
-                    <td className={clsx(cellBase, "bg-navy-tint/40")}>{fmt(sum(series, forecastKeys))}</td>
-                    <td className={cellBase}>{fmt(sum(series, keys))}</td>
+                    <td className={clsx(cellBase, "border-l border-line-strong", forecastMode && "bg-navy-tint/40")}>{fmt(total(series))}</td>
                   </tr>
                 );
               }
@@ -196,10 +197,10 @@ export function CashStatementTable({
                   </td>
                   {months.map((m) => {
                     const isEdited = !!edited[row.code]?.has(m.key);
-                    if (!m.forecast || !editable || row.hasChildren) {
+                    if (!forecastMode || !editable || row.hasChildren) {
                       return (
-                        <td key={m.key} className={clsx(cellBase, m.forecast && "bg-navy-tint/40", isChild && "text-ink-muted")}>
-                          {fmt(series[m.key])}
+                        <td key={m.key} className={clsx(cellBase, forecastMode && "bg-navy-tint/40", isChild && "text-ink-muted")}>
+                          {live(m) ? fmt(series[m.key]) : "-"}
                         </td>
                       );
                     }
@@ -223,9 +224,7 @@ export function CashStatementTable({
                       </td>
                     );
                   })}
-                  <td className={clsx(cellBase, "border-l border-line-strong", isChild && "text-ink-muted")}>{fmt(sum(series, actualKeys))}</td>
-                  <td className={clsx(cellBase, "bg-navy-tint/40", isChild && "text-ink-muted")}>{fmt(sum(series, forecastKeys))}</td>
-                  <td className={clsx(cellBase, isChild && "text-ink-muted")}>{fmt(sum(series, keys))}</td>
+                  <td className={clsx(cellBase, "border-l border-line-strong", forecastMode && "bg-navy-tint/40", isChild && "text-ink-muted")}>{fmt(total(series))}</td>
                 </tr>
               );
             })}
@@ -233,11 +232,11 @@ export function CashStatementTable({
               label="Closing cash"
               series={balances.closing}
               months={months}
+              live={live}
+              forecastMode={forecastMode}
               fmt={fmt}
               strong
-              actual={actualKeys.length ? balances.closing[actualKeys[actualKeys.length - 1]] : balances.opening[keys[0]]}
-              forecast={forecastKeys.length ? balances.closing[forecastKeys[forecastKeys.length - 1]] : null}
-              full={balances.closing[keys[keys.length - 1]]}
+              summary={keys.length ? balances.closing[keys[keys.length - 1]] : openingCash}
               cellBase={cellBase}
             />
           </tbody>
@@ -251,20 +250,20 @@ function BalanceRow({
   label,
   series,
   months,
+  live,
+  forecastMode,
   fmt,
-  actual,
-  forecast,
-  full,
+  summary,
   cellBase,
   strong,
 }: {
   label: string;
   series: Record<string, number>;
   months: Month[];
+  live: (m: Month) => boolean;
+  forecastMode: boolean;
   fmt: (n: number) => string;
-  actual: number;
-  forecast: number | null;
-  full: number;
+  summary: number;
   cellBase: string;
   strong?: boolean;
 }) {
@@ -274,11 +273,9 @@ function BalanceRow({
         {label}
       </td>
       {months.map((m) => (
-        <td key={m.key} className={clsx(cellBase, m.forecast && "bg-navy-tint/40")}>{fmt(series[m.key])}</td>
+        <td key={m.key} className={clsx(cellBase, forecastMode && "bg-navy-tint/40")}>{live(m) ? fmt(series[m.key]) : "-"}</td>
       ))}
-      <td className={clsx(cellBase, "border-l border-line-strong")}>{fmt(actual)}</td>
-      <td className={clsx(cellBase, "bg-navy-tint/40")}>{forecast === null ? "-" : fmt(forecast)}</td>
-      <td className={cellBase}>{fmt(full)}</td>
+      <td className={clsx(cellBase, "border-l border-line-strong", forecastMode && "bg-navy-tint/40")}>{fmt(summary)}</td>
     </tr>
   );
 }

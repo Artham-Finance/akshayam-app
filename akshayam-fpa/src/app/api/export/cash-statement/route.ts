@@ -16,7 +16,7 @@ export async function GET(request: Request) {
   try {
     const entity = await getEntity();
     if (entity.verticalIds) {
-      return NextResponse.json({ error: "The cash statement is for a company or the group." }, { status: 400 });
+      return NextResponse.json({ error: "The cash flow statement is for a company or the group." }, { status: 400 });
     }
     const fy = Number(new URL(request.url).searchParams.get("fy"));
     if (!Number.isInteger(fy) || fy < 2000) {
@@ -24,69 +24,83 @@ export async function GET(request: Request) {
     }
 
     const s = await buildCashStatement({ entity, fyStartYear: fy });
-    const keys = s.months.map((m) => m.key);
     const actualKeys = s.months.filter((m) => !m.forecast).map((m) => m.key);
-    const forecastKeys = s.months.filter((m) => m.forecast).map((m) => m.key);
-    const { resolved, totals } = computeTotals(s.layout, s.values, keys);
-    const bal = cashBalances(s.openingCash, totals.net_change, keys);
-    const sum = (series: Record<string, number>, over: string[]) => over.reduce((n, k) => n + (series[k] ?? 0), 0);
+    const forecastMonths = s.months.filter((m) => m.forecast);
 
-    const columns: SheetColumn[] = [
-      { header: "Particulars", type: "text", strong: true },
-      ...s.months.map((m) => ({ header: `${m.label}\n${m.forecast ? "Forecast" : "Actual"}`, type: "money" as const })),
-      { header: "Actual\nto date", type: "money" },
-      { header: "Forecast\nbalance of year", type: "money" },
-      { header: "Full year", type: "money", strong: true },
-    ];
+    /**
+     * The two tables of the page. "actual": all twelve months, the ledger's, a month not yet posted
+     * empty. "forecast": the months after the last posted one, opening on its closing cash.
+     */
+    const grid = (mode: "actual" | "forecast") => {
+      const forecast = mode === "forecast";
+      const months = forecast ? forecastMonths : s.months;
+      const worked = forecast ? forecastMonths.map((m) => m.key) : actualKeys;
+      const { resolved, totals } = computeTotals(s.layout, s.values, worked);
+      const actualClosing = actualKeys.length
+        ? cashBalances(s.openingCash, computeTotals(s.layout, s.values, actualKeys).totals.net_change, actualKeys).closing[actualKeys[actualKeys.length - 1]]
+        : s.openingCash;
+      const bal = cashBalances(forecast ? actualClosing : s.openingCash, totals.net_change, worked);
+      const sum = (series: Record<string, number>) => worked.reduce((n, k) => n + (series[k] ?? 0), 0);
+      const shown = (series: Record<string, number>) => months.map((m) => (worked.includes(m.key) ? series[m.key] : null));
 
-    const rows: (string | number | null)[][] = [];
-    const emphasise: number[] = [];
-    const blank = () => new Array(columns.length - 1).fill(null);
-    const push = (label: string, series: Record<string, number> | null, parts: [number | null, number | null, number | null], bold = false) => {
-      if (bold) emphasise.push(rows.length);
-      rows.push([label, ...(series ? s.months.map((m) => series[m.key]) : blank().slice(0, s.months.length)), ...parts]);
+      const columns: SheetColumn[] = [
+        { header: "Particulars", type: "text", strong: true },
+        ...months.map((m) => ({
+          header: `${m.label}\n${forecast ? "Forecast" : worked.includes(m.key) ? "Actual" : "Not yet posted"}`,
+          type: "money" as const,
+        })),
+        { header: forecast ? "Forecast\ntotal" : "Actual\nto date", type: "money", strong: true },
+      ];
+      const rows: (string | number | null)[][] = [];
+      const emphasise: number[] = [];
+      const push = (label: string, series: Record<string, number>, summary: number, bold = false) => {
+        if (bold) emphasise.push(rows.length);
+        rows.push([label, ...shown(series), summary]);
+      };
+
+      push("Opening cash", bal.opening, worked.length ? bal.opening[worked[0]] : s.openingCash, true);
+      for (const row of s.layout) {
+        if (row.kind === "heading" || row.kind === "subheading") {
+          emphasise.push(rows.length);
+          rows.push([row.label, ...new Array(columns.length - 1).fill(null)]);
+        } else if (row.kind === "line") {
+          // A part of another line is set in from it.
+          push(row.parent ? `    ${row.label}` : row.label, resolved[row.code], sum(resolved[row.code]));
+        } else {
+          push(row.label, totals[row.code], sum(totals[row.code]), true);
+        }
+      }
+      push("Closing cash", bal.closing, worked.length ? bal.closing[worked[worked.length - 1]] : s.openingCash, true);
+      return { columns, rows, emphasise };
     };
 
-    push("Opening cash", bal.opening, [bal.opening[keys[0]], forecastKeys.length ? bal.opening[forecastKeys[0]] : null, bal.opening[keys[0]]], true);
-    for (const row of s.layout) {
-      if (row.kind === "heading" || row.kind === "subheading") {
-        emphasise.push(rows.length);
-        rows.push([row.label, ...blank()]);
-      } else if (row.kind === "line") {
-        const series = resolved[row.code];
-        // A part of another line is set in from it.
-        push(row.parent ? `    ${row.label}` : row.label, series, [sum(series, actualKeys), sum(series, forecastKeys), sum(series, keys)]);
-      } else {
-        const series = totals[row.code];
-        push(row.label, series, [sum(series, actualKeys), sum(series, forecastKeys), sum(series, keys)], true);
-      }
-    }
-    push(
-      "Closing cash",
-      bal.closing,
-      [
-        actualKeys.length ? bal.closing[actualKeys[actualKeys.length - 1]] : s.openingCash,
-        forecastKeys.length ? bal.closing[forecastKeys[forecastKeys.length - 1]] : null,
-        bal.closing[keys[keys.length - 1]],
-      ],
-      true,
-    );
-
     const workbook = createWorkbook();
+    const actual = grid("actual");
     addSheet(workbook, {
-      name: "Cash statement",
-      title: "Cash statement — direct method",
+      name: "Actual",
+      title: "Cash flow statement — actual, direct method",
       context: [
         entity.name,
         fyLabel(fy),
-        s.writtenTo ? `Actual: ledger posted through ${dateLabel(s.writtenTo)}` : "No actual month",
-        "Forecast: budget, with the figures keyed on the statement",
+        s.writtenTo ? `Ledger posted through ${dateLabel(s.writtenTo)}` : "No actual month",
       ],
-      columns,
-      rows,
-      emphasise,
+      ...actual,
       freezeColumns: 1,
     });
+    if (forecastMonths.length > 0) {
+      addSheet(workbook, {
+        name: "Cash forecast",
+        title: "Cash forecast — direct method",
+        context: [
+          entity.name,
+          fyLabel(fy),
+          `${forecastMonths[0].label} to ${forecastMonths[forecastMonths.length - 1].label}, opening on the last actual month's closing cash`,
+          "Budget, with the figures keyed on the statement",
+        ],
+        ...grid("forecast"),
+        freezeColumns: 1,
+      });
+    }
 
     // Each vendor payment of the actual months and the bills it was applied to, to check a head of expense.
     const paymentRows: (string | number | null)[][] = [];
@@ -117,11 +131,32 @@ export async function GET(request: Request) {
       rows: paymentRows,
       totals: true,
     });
+    // The customer receipts the bank ledger and the payments upload disagree on: the "Advances and other receipts" line.
+    addSheet(workbook, {
+      name: "Receipts to reconcile",
+      title: "Customer receipts: the bank ledger against the payments upload",
+      context: [
+        entity.name,
+        fyLabel(fy),
+        "These explain the Receipts at the bank not in Collections line (an advance paid back to the customer later is on the payments side); correct the side that is wrong",
+      ],
+      columns: [
+        { header: "Company", type: "text" },
+        { header: "Date", type: "date" },
+        { header: "Customer or account", type: "text", strong: true },
+        { header: "At the bank", type: "money" },
+        { header: "In the payments upload", type: "money" },
+        { header: "Difference (bank less upload)", type: "money", strong: true },
+      ],
+      rows: s.receiptDifferences.map((r) => [r.company, r.date, r.customer, r.bank, r.upload, r.difference]),
+      totals: true,
+    });
+
     const buffer = await workbook.xlsx.writeBuffer();
     return new NextResponse(buffer as ArrayBuffer, {
       headers: {
         "content-type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        "content-disposition": `attachment; filename="${exportFilename(entity.name, `Cash statement ${fyLabel(fy)}`)}"`,
+        "content-disposition": `attachment; filename="${exportFilename(entity.name, `Cash flow statement ${fyLabel(fy)}`)}"`,
         "cache-control": "no-store",
       },
     });

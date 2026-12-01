@@ -1,9 +1,10 @@
 import { CashStatementTable } from "@/components/CashStatementTable";
 import { SetupRequired } from "@/components/SetupRequired";
-import { CompanyOnly, DownloadExcel, EmptyState, Notice, PageHeader } from "@/components/ui";
+import { Card, CardTitle, CompanyOnly, DownloadExcel, EmptyState, Notice, PageHeader } from "@/components/ui";
 import { can, requireEntityAccess } from "@/lib/auth/dal";
 import { getAvailableFinancialYears, getEntity } from "@/lib/entity";
 import { dateLabel, money } from "@/lib/format";
+import { cashBalances, computeTotals } from "@/lib/cash-statement-calc";
 import { fyLabel } from "@/lib/period";
 import { buildCashStatement } from "@/lib/reports/cash-statement";
 
@@ -27,8 +28,8 @@ export default async function CashStatementPage({
     if (entity.verticalIds) {
       return (
         <>
-          <PageHeader title="Cash Statement" />
-          <CompanyOnly what="The cash statement" slice companies={entity.memberIds.length} />
+          <PageHeader title="Cash Flow Statement" />
+          <CompanyOnly what="The cash flow statement" slice companies={entity.memberIds.length} />
         </>
       );
     }
@@ -37,9 +38,9 @@ export default async function CashStatementPage({
     if (years.length === 0) {
       return (
         <>
-          <PageHeader title="Cash Statement" />
+          <PageHeader title="Cash Flow Statement" />
           <EmptyState title="No ledger data yet" href="/upload" cta="Upload the general ledger">
-            The cash statement is built from the general ledger&rsquo;s postings to the bank and cash accounts.
+            The cash flow statement is built from the general ledger&rsquo;s postings to the bank and cash accounts.
           </EmptyState>
         </>
       );
@@ -52,11 +53,18 @@ export default async function CashStatementPage({
     const lastActual = statement.months.filter((m) => !m.forecast).at(-1);
     const firstForecast = statement.months.find((m) => m.forecast);
     const gap = statement.reconciliation?.gap ?? 0;
+    const forecastMonths = statement.months.filter((m) => m.forecast);
+    // The forecast opens on the closing cash of the last actual month.
+    const actualKeys = statement.months.filter((m) => !m.forecast).map((m) => m.key);
+    const actualTotals = computeTotals(statement.layout, statement.values, actualKeys).totals;
+    const actualClosing = actualKeys.length
+      ? cashBalances(statement.openingCash, actualTotals.net_change, actualKeys).closing[actualKeys[actualKeys.length - 1]]
+      : statement.openingCash;
 
     return (
       <>
         <PageHeader
-          title="Cash Statement"
+          title="Cash Flow Statement"
           subtitle={`${entity.name} · ${fyLabel(fy)} · direct method · ${
             lastActual
               ? `actual to ${lastActual.label}${statement.writtenTo ? ` (ledger posted through ${dateLabel(statement.writtenTo)})` : ""}`
@@ -147,16 +155,45 @@ export default async function CashStatementPage({
             </ul>
           </Notice>
 
-          <CashStatementTable
-            fy={fy}
-            months={statement.months}
-            layout={statement.layout}
-            values={statement.values}
-            defaults={statement.defaults}
-            edited={statement.edited}
-            openingCash={statement.openingCash}
-            editable={editable}
-          />
+          <Card padded={false}>
+            <div className="p-4 sm:p-5">
+              <CardTitle hint={lastActual ? `actual to ${lastActual.label}` : "no month posted yet"}>
+                Actual — {statement.months[0].label} to {statement.months[statement.months.length - 1].label}
+              </CardTitle>
+            </div>
+            <CashStatementTable
+              mode="actual"
+              fy={fy}
+              months={statement.months}
+              layout={statement.layout}
+              values={statement.values}
+              defaults={statement.defaults}
+              edited={statement.edited}
+              openingCash={statement.openingCash}
+              editable={false}
+            />
+          </Card>
+
+          {forecastMonths.length > 0 && (
+            <Card padded={false}>
+              <div className="p-4 sm:p-5">
+                <CardTitle hint={`opens on ${lastActual ? lastActual.label : "the opening"} closing cash of ${money(Math.abs(actualClosing))}${actualClosing < 0 ? " (negative)" : ""}`}>
+                  Cash forecast — {forecastMonths[0].label} to {forecastMonths[forecastMonths.length - 1].label}
+                </CardTitle>
+              </div>
+              <CashStatementTable
+                mode="forecast"
+                fy={fy}
+                months={statement.months}
+                layout={statement.layout}
+                values={statement.values}
+                defaults={statement.defaults}
+                edited={statement.edited}
+                openingCash={actualClosing}
+                editable={editable}
+              />
+            </Card>
+          )}
         </div>
       </>
     );

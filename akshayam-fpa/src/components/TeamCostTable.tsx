@@ -56,7 +56,7 @@ export function TeamCostTable({
   const subhead = "mt-0.5 block text-[10px] font-normal normal-case tracking-normal text-ink-faint";
 
   return (
-    <div className="table-frame">
+    <div className="table-frame" data-export-covered>
       <div className="flex flex-wrap items-center gap-2 px-4 pb-3 sm:px-5">
         {/* A picker with one real vertical to choose from decides nothing -
             "Whole company" and that vertical are the same figures - so it is

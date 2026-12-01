@@ -5,7 +5,7 @@ import { query } from "@/lib/db";
 import { getEntity } from "@/lib/entity";
 import { fyMonths } from "@/lib/period";
 import { ledgerWrittenTo } from "@/lib/reporting-period";
-import { STATIC_LINE_CODES } from "@/lib/cash-statement-calc";
+import { STATIC_LINE_CODES, lastActualMonthKey } from "@/lib/cash-statement-calc";
 
 export const runtime = "nodejs";
 
@@ -57,7 +57,8 @@ export async function PUT(request: Request) {
     if (!month) return NextResponse.json({ error: "That month is not in the year." }, { status: 400 });
 
     const writtenTo = await ledgerWrittenTo(entity.memberIds, body.fy);
-    if (writtenTo && body.month <= writtenTo.slice(0, 7)) {
+    const lastActual = lastActualMonthKey(writtenTo, fyMonths(body.fy)[0].key);
+    if (lastActual && body.month <= lastActual) {
       return NextResponse.json(
         { error: "That month is an actual: it comes from the ledger and cannot be keyed." },
         { status: 400 },

@@ -114,7 +114,7 @@ export function ExpenseDetailTable({
     });
 
   return (
-    <div className="table-frame">
+    <div className="table-frame" data-export-covered>
       {/* One list for the whole table: the same vendors are offered on every line. */}
       <datalist id={vendorListId}>
         {vendors.map((v) => (
