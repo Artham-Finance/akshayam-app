@@ -85,12 +85,10 @@ export default async function CashStatementPage({
               <li>
                 <strong>Actual</strong> months are the ledger&rsquo;s postings to the bank and cash accounts, grouped by what the
                 other side of each entry is. Every posting is taken, so the closing cash ties to the bank accounts. Receipts from
-                customers are broken up by the vertical they are tagged to (open the line).
+                customers is the bank’s total, shown by vertical as the Collections tab has it (fee receipts, month by month, the same figures), with the reimbursement recoveries and the balance (advances, receipts not yet allocated, timing) on their own lines (open the line).
               </li>
               <li>
-                Payments are by head of expense. A payment of an expense (rent, electricity) is that head. Vendors, mostly paid
-                against what is owed, are shared over the heads by what the year has spent on each, because the ledger does not tie
-                a payment to the bills it settles. Payments to the partners (salary, drawings, variable pay) are the exception: they are found from the bills booked to the partners’ current accounts and shown on their own line under financing. The five largest other heads have a line each; the rest are in all other expenses.
+                Payments are by head of expense. A payment of an expense (rent, electricity) is that head. A payment to a vendor is applied to its bill: the bill that booked the expense (its own number, else the payee’s oldest bills still open) is found, and the payment is taken to that bill’s head of expense, in the amount the bank paid. What no bill can take is other payments. The Excel download lists every payment and the bills it was applied to (the Bill payments sheet). Payments to the partners (salary, drawings, variable pay) are found from the bills booked to the partners’ current accounts and shown on their own line under financing. The five largest other heads have a line each; the rest are in all other expenses.
               </li>
               <li>
                 <strong>Forecast</strong> months start from the budget: collections at 108% of the revised revenue budget, by

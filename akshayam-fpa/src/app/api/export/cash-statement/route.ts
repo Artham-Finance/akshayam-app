@@ -88,6 +88,35 @@ export async function GET(request: Request) {
       freezeColumns: 1,
     });
 
+    // Each vendor payment of the actual months and the bills it was applied to, to check a head of expense.
+    const paymentRows: (string | number | null)[][] = [];
+    for (const b of s.billPayments) {
+      const parts = [
+        ...b.matches.map((m) => [m.bill, m.billDate, m.amount, m.heads] as const),
+        ...(b.unmatched > 0.004 ? [["(no bill found for this part)", null, b.unmatched, "the payee’s usual heads, else other payments"] as const] : []),
+      ];
+      parts.forEach((m, i) => {
+        paymentRows.push([i === 0 ? b.company : null, i === 0 ? b.date : null, i === 0 ? b.payee : null, i === 0 ? b.number : null, i === 0 ? b.paid : null, m[0], m[1], m[2], m[3]]);
+      });
+    }
+    addSheet(workbook, {
+      name: "Bill payments",
+      title: "Vendor payments and the bills they were applied to",
+      context: [entity.name, fyLabel(fy), "Each payment goes to its own bill, then the payee’s oldest bills still open; the head of expense is the bill’s"],
+      columns: [
+        { header: "Company", type: "text" },
+        { header: "Payment date", type: "date" },
+        { header: "Payee", type: "text", strong: true },
+        { header: "Payment no.", type: "text" },
+        { header: "Paid", type: "money", strong: true },
+        { header: "Bill", type: "text" },
+        { header: "Bill date", type: "date" },
+        { header: "Applied to the bill", type: "money" },
+        { header: "Head of expense", type: "text" },
+      ],
+      rows: paymentRows,
+      totals: true,
+    });
     const buffer = await workbook.xlsx.writeBuffer();
     return new NextResponse(buffer as ArrayBuffer, {
       headers: {

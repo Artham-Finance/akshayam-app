@@ -30,7 +30,6 @@ const GROUPS: { title: string; items: { href: string; label: string }[] }[] = [
     items: [
       { href: "/balance-sheet", label: "Balance Sheet" },
       { href: "/pnl", label: "Profit & Loss" },
-      { href: "/cash-flow", label: "Cash Flow" },
       { href: "/cash-statement", label: "Cash Statement" },
     ],
   },
@@ -95,7 +94,7 @@ export function Nav({
   /**
    * A finer, per-person grant on top of everything above: which of the five
    * report tabs backed by user_report_access this person may see. A tab
-   * whose href maps to no report code (Balance Sheet, Cash Flow, Budget vs
+   * whose href maps to no report code (Balance Sheet, Cash Statement, Budget vs
    * Actual, DuPont, Overview) is unaffected - only the five ever gated this
    * way are filtered, and a group left with nothing in it is dropped too.
    */

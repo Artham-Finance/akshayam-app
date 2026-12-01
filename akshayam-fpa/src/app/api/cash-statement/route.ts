@@ -39,7 +39,8 @@ export async function PUT(request: Request) {
   const known =
     (STATIC_LINE_CODES.includes(body.line) && body.line !== "customers") ||
     /^customers:[\w&. -]{1,40}$/.test(body.line) ||
-    /^head:.{1,120}$/.test(body.line);
+    /^head:.{1,120}$/.test(body.line) ||
+    /^other:.{1,120}$/.test(body.line);
   if (!known) {
     return NextResponse.json({ error: "That is not a line of the statement." }, { status: 400 });
   }

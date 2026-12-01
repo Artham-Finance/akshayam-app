@@ -63,7 +63,7 @@ export async function ledgerWrittenTo(
 
 /**
  * What every ledger-driven report should say about how current it is - one
- * phrase, so a partner reading the P&L one tab and Cash Flow the next never
+ * phrase, so a partner reading the P&L one tab and the Cash Statement the next never
  * has to wonder whether the two are speaking as of different days.
  *
  * Null before anything has posted this year, which the pages that call this

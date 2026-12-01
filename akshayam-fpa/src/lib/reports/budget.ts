@@ -534,3 +534,62 @@ export async function buildBudgetVsActual(opts: {
 
   return { rows, total, hasUnbudgeted, cumulativeLabel: cumulative?.label ?? null, revised: useRevised };
 }
+
+/** What a measure did in each month of a window, by vertical - the same figures `actualsByVertical` totals. */
+export interface MonthlyVerticalActual {
+  /** "2026-04" */
+  month: string;
+  verticalId: number | null;
+  code: string | null;
+  name: string | null;
+  actual: number;
+}
+
+/**
+ * Collections by month and vertical, from the very definition the Collections page's Budget vs actual
+ * table totals: fee receipts (reimbursement recoveries left out) plus, for Akshayam, the revenue passed
+ * on to RBJV once it is marked paid. Summed over the months of the window they equal that table's Actual
+ * for the same window, vertical by vertical.
+ */
+export async function collectionByMonthAndVertical(opts: {
+  entityIds: number[];
+  verticalIds: number[] | null;
+  verticalId: number | null;
+  window: { start: string; end: string };
+}): Promise<MonthlyVerticalActual[]> {
+  const { entityIds, verticalIds, verticalId, window } = opts;
+  const [receipts, transferred] = await Promise.all([
+    query<{ m: string; vertical_id: number | null; code: string | null; name: string | null; actual: number }>(
+      `select to_char(p.payment_date, 'YYYY-MM') as m, a.vertical_id, v.code, max(v.name) as name,
+              sum(case when a.is_reimbursement then 0 else a.amount_base end)::numeric as actual
+         from payment_allocations a
+         join payments p on p.id = a.payment_id
+         left join verticals v on v.id = a.vertical_id
+        where a.entity_id = any($1::int[]) and p.payment_date between $2 and $3
+          ${verticalScope("$4", "a.vertical_id")}
+          and ($5::int is null or a.vertical_id = $5)
+        group by 1, 2, 3`,
+      [entityIds, window.start, window.end, verticalIds, verticalId],
+    ),
+    query<{ m: string; vertical_id: number | null; code: string | null; name: string | null; actual: number }>(
+      `select to_char(t.invoice_date, 'YYYY-MM') as m, t.vertical_id, v.code, max(v.name) as name,
+              -sum(t.amount)::numeric as actual
+         from revenue_transfer_entries t
+         left join verticals v on v.id = t.vertical_id
+        where t.entity_id = any($1::int[]) and t.entity_id in (select id from entities where slug = 'akshayam')
+          and t.invoice_date between $2 and $3
+          and lower(coalesce(t.status, '')) = 'paid'
+          ${verticalScope("$4", "t.vertical_id")}
+          and ($5::int is null or t.vertical_id = $5)
+        group by 1, 2, 3`,
+      [entityIds, window.start, window.end, verticalIds, verticalId],
+    ),
+  ]);
+  return [...receipts, ...transferred].map((r) => ({
+    month: r.m,
+    verticalId: r.vertical_id,
+    code: r.code,
+    name: r.name,
+    actual: Number(r.actual),
+  }));
+}

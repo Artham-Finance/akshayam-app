@@ -5,7 +5,6 @@ import { buildEstablishmentDetail } from "@/lib/reports/establishment-detail";
 import { buildExpenseDetail, type ExpenseDetailLine } from "@/lib/reports/expense-detail";
 import {
   buildBalanceSheet,
-  buildCashFlow,
   buildProfitAndLoss,
   type StatementResult,
 } from "@/lib/reports/statements";
@@ -22,12 +21,11 @@ import { addSheet, createWorkbook, type SheetSpec } from "@/lib/reports/xlsx";
  * spreadsheet is better at than a web page.
  */
 
-export type StatementKind = "pnl" | "balance-sheet" | "cash-flow" | "budget-vs-actual";
+export type StatementKind = "pnl" | "balance-sheet" | "budget-vs-actual";
 
 const TITLES: Record<StatementKind, string> = {
   pnl: "Profit and Loss",
   "balance-sheet": "Balance Sheet",
-  "cash-flow": "Cash Flow",
   "budget-vs-actual": "Budget vs Actual",
 };
 
@@ -207,26 +205,6 @@ export async function buildStatementWorkbook(opts: {
         title: "Balance Sheet",
         context: [...context, "position at each period end"],
         aggregate: "closing",
-      }),
-    });
-    return workbook;
-  }
-
-  if (kind === "cash-flow") {
-    const statement = await buildCashFlow({ entity, fyStartYear, window });
-    addSheet(workbook, {
-      ...statementSheet(statement, {
-        name: "Cash Flow",
-        title: "Cash Flow — indirect method",
-        context: [
-          ...context,
-          statement.reconciles
-            ? "reconciles to the bank accounts"
-            : `does NOT reconcile — out by ${Math.round(Math.abs(statement.gap))}`,
-        ],
-        aggregate: "sum",
-        // Opening and closing cash are positions inside a flow statement.
-        perLine: true,
       }),
     });
     return workbook;

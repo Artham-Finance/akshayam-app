@@ -86,52 +86,23 @@ src/app/           pages and API routes
 scripts/           fixture generation and parser smoke tests
 ```
 
-## Cash flow
+## Cash statement
 
-Indirect method, built from the same ledger as the other two statements, for
-either company or the group.
+Direct method, for either company or the group: what came in and what went out,
+month by month, actual for the months the ledger has posted and forecast after.
 
-It ties by construction rather than by a balancing figure. Every journal
-balances, so across a period the movements on all accounts sum to zero:
+Actuals are the ledger's postings to the bank and cash accounts, classed by what
+the other side of each entry is, so the closing cash ties to the Balance Sheet's
+cash. Receipts from customers are broken up by vertical; payments are by head of
+expense, with the statutory payments (TDS, GST, advance tax, professional tax,
+PF and ESI) and the payments to the partners on lines of their own. The export
+numbers only some transactions, so for the rest the other side of an entry is
+found by its amount on the same day.
 
-    m(cash) + m(everything else) = 0        where m(a) = debit − credit
-
-The increase in cash is therefore minus the movement on every other account, so
-each line is just `−m(a)` for the accounts in its bucket, and the buckets
-partition the chart of accounts. The page checks the total against what the
-bank accounts actually did — the two are derived independently, so a gap means
-an account is missing rather than misfiled, and it says so on screen.
-
-`accounts.cf_category` decides the bucket:
-
-| Category | Line |
-|---|---|
-| `pnl` | Profit before tax |
-| `non_cash_addback` | Adjustments for non-cash items |
-| `wc_operating` | Changes in working capital |
-| `tax` | Income tax paid |
-| `investing` | Investing activities |
-| `financing` | Financing activities — including partners' drawings |
-| `cash` | the result, not a line |
-| anything else | Unclassified movements, shown rather than absorbed |
-
-Three placements are worth knowing:
-
-- **Interest is inside profit before tax**, not financing. Both treatments are
-  allowed, but a statement whose opening line is labelled "Profit Before Tax"
-  and shows something other than the P&L's own figure is not worth reading.
-- **Accumulated depreciation is a non-cash add-back**, not investing. Left in
-  investing it nets the depreciation charge off against asset purchases, so
-  that section stops showing what was actually bought.
-- **TDS and GST control accounts stay in working capital.** They are settled
-  with customers and the authorities as part of ordinary trade. Only income tax
-  proper — advance tax, provisions, deferred tax — reaches the tax line.
-
-On the group, intercompany *balances* are eliminated but intercompany
-*movements* are not, because the cash that went with them is still in the
-group's banks. Money genuinely moving between the two companies nets to nothing
-and vanishes from that line by itself; what remains is the amount the two
-ledgers disagree by, shown as **Intercompany, not eliminated**.
+The forecast starts from the budget - collections at 108% of the revised revenue
+budget by vertical, each group of expense shared over its heads by what the year
+has spent on each - or from nil, and every cell of a company's statement is
+editable and saved (cash_forecast_inputs). The group is the sum of its companies.
 
 ## Budget vs actual
 
@@ -393,7 +364,7 @@ Two things worth knowing about the collections drill:
 On the group each row carries the company it belongs to. The screen shows the
 first 250 rows, ordered so the ones worth seeing come first.
 
-**Download Excel** sits on the P&L, Balance Sheet, Cash Flow and Budget vs
+**Download Excel** sits on the P&L, Balance Sheet, Cash Statement and Budget vs
 Actual pages as well as on every drill-down, and everything goes through one
 writer so a downloaded sheet looks and behaves the same whichever page produced
 it.
