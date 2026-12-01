@@ -31,6 +31,7 @@ const GROUPS: { title: string; items: { href: string; label: string }[] }[] = [
       { href: "/balance-sheet", label: "Balance Sheet" },
       { href: "/pnl", label: "Profit & Loss" },
       { href: "/cash-flow", label: "Cash Flow" },
+      { href: "/cash-statement", label: "Cash Statement" },
     ],
   },
   {
