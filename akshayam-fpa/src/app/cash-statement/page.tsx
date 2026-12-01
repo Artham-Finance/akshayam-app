@@ -1,0 +1,130 @@
+import { CashStatementTable } from "@/components/CashStatementTable";
+import { SetupRequired } from "@/components/SetupRequired";
+import { CompanyOnly, DownloadExcel, EmptyState, Notice, PageHeader } from "@/components/ui";
+import { can, requireEntityAccess } from "@/lib/auth/dal";
+import { getAvailableFinancialYears, getEntity } from "@/lib/entity";
+import { dateLabel, money } from "@/lib/format";
+import { fyLabel } from "@/lib/period";
+import { buildCashStatement } from "@/lib/reports/cash-statement";
+
+export const dynamic = "force-dynamic";
+
+/**
+ * Cash statement, direct method: the year month by month, actual from the ledger's bank and cash
+ * postings up to the last month posted, forecast after it. The forecast starts from the budget and
+ * every cell of a company's statement can be keyed over; the group is the sum of its companies.
+ */
+export default async function CashStatementPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  await requireEntityAccess();
+  const params = await searchParams;
+
+  try {
+    const entity = await getEntity();
+    if (entity.verticalIds) {
+      return (
+        <>
+          <PageHeader title="Cash Statement" />
+          <CompanyOnly what="The cash statement" slice companies={entity.memberIds.length} />
+        </>
+      );
+    }
+
+    const years = await getAvailableFinancialYears(entity.memberIds);
+    if (years.length === 0) {
+      return (
+        <>
+          <PageHeader title="Cash Statement" />
+          <EmptyState title="No ledger data yet" href="/upload" cta="Upload the general ledger">
+            The cash statement is built from the general ledger&rsquo;s postings to the bank and cash accounts.
+          </EmptyState>
+        </>
+      );
+    }
+    const requested = Number(typeof params.fy === "string" ? params.fy : NaN);
+    const fy = years.includes(requested) ? requested : years[0];
+
+    const statement = await buildCashStatement({ entity, fyStartYear: fy });
+    const editable = statement.editable && (await can("expenses.record"));
+    const lastActual = statement.months.filter((m) => !m.forecast).at(-1);
+    const firstForecast = statement.months.find((m) => m.forecast);
+    const gap = statement.reconciliation?.gap ?? 0;
+
+    return (
+      <>
+        <PageHeader
+          title="Cash Statement"
+          subtitle={`${entity.name} · ${fyLabel(fy)} · direct method · ${
+            lastActual
+              ? `actual to ${lastActual.label}${statement.writtenTo ? ` (ledger posted through ${dateLabel(statement.writtenTo)})` : ""}`
+              : "no actual month yet"
+          }${firstForecast ? `, forecast ${firstForecast.label} onward` : ""}`}
+          actions={<DownloadExcel href={`/api/export/cash-statement?fy=${fy}`} />}
+        />
+
+        <div className="space-y-4">
+          {statement.reconciliation && Math.abs(gap) > 1 && (
+            <Notice tone="negative" title="The actual closing cash does not tie to the bank accounts">
+              The statement closes {lastActual?.label} at {money(Math.abs(statement.reconciliation.statement))}; the bank and cash
+              accounts of the ledger show {money(Math.abs(statement.reconciliation.ledger))}, a difference of {money(Math.abs(gap))}.
+            </Notice>
+          )}
+
+          {entity.isGroup && (
+            <Notice tone="info" title="The group is the sum of its companies">
+              Key the forecast on RBJV and on Akshayam; the group adds them up. Money moving between the two companies sits on the
+              inter-company line and nets out.
+            </Notice>
+          )}
+
+          <Notice tone="info" title="How to read this">
+            <ul className="ml-4 list-disc space-y-1">
+              <li>
+                <strong>Actual</strong> months are the ledger&rsquo;s postings to the bank and cash accounts, grouped by what the
+                other side of each entry is. Every posting is taken, so the closing cash ties to the bank accounts. Receipts from
+                customers are broken up by the vertical they are tagged to (open the line).
+              </li>
+              <li>
+                Payments are by head of expense. A payment of an expense (rent, electricity) is that head. Vendors, mostly paid
+                against what is owed, are shared over the heads by what the year has spent on each, because the ledger does not tie
+                a payment to the bills it settles. Payments to the partners (salary, drawings, variable pay) are the exception: they are found from the bills booked to the partners’ current accounts and shown on their own line under financing. The five largest other heads have a line each; the rest are in all other expenses.
+              </li>
+              <li>
+                <strong>Forecast</strong> months start from the budget: collections at 108% of the revised revenue budget, by
+                vertical; each group of expense (team cost, direct cost, overheads) from the budgeted P&amp;L, shared over its heads
+                by what the year has spent on each. Statutory payments (TDS, GST, advance tax, professional tax, PF/ESI) and the
+                other lines start at nil.{" "}
+                {editable
+                  ? "Every forecast cell is editable: type a figure and leave the cell to save it; empty it to bring the budget back. A keyed cell is shaded."
+                  : entity.isGroup
+                    ? "The group's figures cannot be keyed here."
+                    : "You can read the forecast; changing it needs a contributor login."}
+              </li>
+              <li>
+                A payment line shows the amount paid, as a positive figure, and is taken away in the totals. Common cost
+                apportionment is an allocation, not a payment, and is left out.
+              </li>
+            </ul>
+          </Notice>
+
+          <CashStatementTable
+            fy={fy}
+            months={statement.months}
+            layout={statement.layout}
+            values={statement.values}
+            defaults={statement.defaults}
+            edited={statement.edited}
+            openingCash={statement.openingCash}
+            editable={editable}
+          />
+        </div>
+      </>
+    );
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Could not reach the database.";
+    return <SetupRequired message={message} />;
+  }
+}

@@ -1,0 +1,223 @@
+/**
+ * The cash statement's layout and arithmetic - no server code, so the page and its editable table
+ * add up the same way: the server for the figures it sends, the browser for a cell as it is keyed.
+ *
+ * Direct method: what came in and what went out, by kind, month by month. A line holds the amount
+ * as shown - a payment line holds what was paid, positive - and its `sign` says whether it adds to
+ * cash (+1, a receipt) or takes from it (-1, a payment).
+ *
+ * The layout is built by the server for each statement: the heads of expense worth showing, and
+ * the verticals receipts are broken up by, differ from company to company. A line can have child
+ * lines (receipts from customers, by vertical); its figure is then the sum of them.
+ */
+
+export type Section = "receipts" | "payments" | "statutory" | "investing" | "financing";
+
+export type CashTotalCode =
+  | "total_receipts"
+  | "total_payments"
+  | "total_statutory"
+  | "cfo"
+  | "cfi"
+  | "cff"
+  | "net_change";
+
+export interface CashLineRow {
+  kind: "line";
+  /** "tds", "customers", "customers:DLR", "head:Dues and Subscriptions" */
+  code: string;
+  label: string;
+  sign: 1 | -1;
+  section: Section;
+  /** the line this one is a part of; the parent's figure is the sum of its children */
+  parent?: string;
+  /** a line made of child lines; it holds no figure of its own */
+  hasChildren?: boolean;
+  hint?: string;
+}
+
+export type CashRow =
+  | { kind: "heading"; label: string }
+  | { kind: "subheading"; label: string }
+  | CashLineRow
+  | { kind: "total"; code: CashTotalCode; label: string; strong?: boolean };
+
+/** A head of expense shown on its own line. */
+export interface ExpenseHead {
+  code: string;
+  label: string;
+  hint?: string;
+}
+
+/** The expense heads the statement always names, in this order. */
+export const NAMED_HEADS: ExpenseHead[] = [
+  { code: "salaries", label: "Salaries and stipend (incl. incentives)" },
+  { code: "professional", label: "Professional fees" },
+  { code: "consultants", label: "External consultants" },
+  { code: "rent", label: "Rent" },
+  { code: "electricity", label: "Electricity" },
+  { code: "accounting", label: "Accounting fees" },
+];
+
+export const OTHER_EXPENSES: ExpenseHead = { code: "other_expenses", label: "All other expenses" };
+
+/** Every line that is not a head of expense or a breakup row. */
+export const STATIC_LINE_CODES = [
+  "customers",
+  "other_receipts",
+  "reimbursements",
+  "interest",
+  "other_payments",
+  "tds",
+  "gst",
+  "advance_tax",
+  "prof_tax",
+  "pf_esi",
+  "investing",
+  "drawings",
+  "intercompany",
+  "salaries",
+  "professional",
+  "consultants",
+  "rent",
+  "electricity",
+  "accounting",
+  "other_expenses",
+];
+
+export function buildLayout(opts: {
+  /** the other heads of expense worth a line of their own, largest first */
+  notableHeads: ExpenseHead[];
+  /** the verticals receipts are broken up by */
+  verticals: { code: string; label: string }[];
+}): CashRow[] {
+  const line = (
+    code: string,
+    label: string,
+    sign: 1 | -1,
+    section: Section,
+    extra: Partial<CashLineRow> = {},
+  ): CashLineRow => ({ kind: "line", code, label, sign, section, ...extra });
+
+  const receipts: CashRow[] = [
+    line("customers", "Receipts from customers", 1, "receipts", {
+      hasChildren: true,
+      hint: "Forecast: the collection budget (108% of the revised revenue budget), by vertical",
+    }),
+    ...opts.verticals.map((v) =>
+      line(`customers:${v.code}`, v.label, 1, "receipts", { parent: "customers" }),
+    ),
+    line("other_receipts", "Other receipts", 1, "receipts", { hint: "Forecast: the other income budget" }),
+  ];
+
+  const heads = [...NAMED_HEADS, ...opts.notableHeads, OTHER_EXPENSES];
+  return [
+    { kind: "heading", label: "Cash flows from operating activities" },
+    { kind: "subheading", label: "Receipts" },
+    ...receipts,
+    { kind: "total", code: "total_receipts", label: "Total receipts" },
+    { kind: "subheading", label: "Payments (by head of expense)" },
+    ...heads.map((h) =>
+      line(h.code, h.label, -1, "payments", {
+        hint: "Forecast: the budget of the head's group (team cost, direct cost, overheads), shared by this year's spend",
+      }),
+    ),
+    line("reimbursements", "Reimbursements paid (net)", -1, "payments", { hint: "Forecast: the reimbursements budget" }),
+    line("interest", "Interest and bank charges", -1, "payments", { hint: "Forecast: the interest budget" }),
+    line("other_payments", "Other payments", -1, "payments"),
+    { kind: "total", code: "total_payments", label: "Total payments" },
+    { kind: "subheading", label: "Statutory payments" },
+    line("tds", "TDS paid", -1, "statutory"),
+    line("gst", "GST paid", -1, "statutory"),
+    line("advance_tax", "Advance tax", -1, "statutory"),
+    line("prof_tax", "Professional tax", -1, "statutory"),
+    line("pf_esi", "PF, ESI and other statutory", -1, "statutory"),
+    { kind: "total", code: "total_statutory", label: "Total statutory payments" },
+    { kind: "total", code: "cfo", label: "Net cash from operating activities", strong: true },
+    { kind: "heading", label: "Cash flows from investing activities" },
+    line("investing", "Investments and fixed assets purchased", -1, "investing"),
+    { kind: "total", code: "cfi", label: "Net cash from investing activities", strong: true },
+    { kind: "heading", label: "Cash flows from financing activities" },
+    line("drawings", "Payments to partners (drawings, salary, variable pay; net of capital)", -1, "financing", {
+      hint: "Actual: payments to the partners, found from the bills booked to their current accounts. Forecast: the partners' drawings budget",
+    }),
+    line("intercompany", "Inter-company and other financing (net inflow)", 1, "financing"),
+    { kind: "total", code: "cff", label: "Net cash from financing activities", strong: true },
+    { kind: "total", code: "net_change", label: "Net change in cash", strong: true },
+  ];
+}
+
+export const lineRows = (layout: CashRow[]) => layout.filter((r): r is CashLineRow => r.kind === "line");
+
+/** Month key -> amount, per line code. */
+export type LineValues = Record<string, Record<string, number>>;
+
+export function emptyLineValues(layout: CashRow[], monthKeys: string[]): LineValues {
+  const out: LineValues = {};
+  for (const l of lineRows(layout)) out[l.code] = Object.fromEntries(monthKeys.map((k) => [k, 0]));
+  return out;
+}
+
+/**
+ * The figure of every line - a line made of children is their sum - and every total, month by month.
+ * `resolved` is what to show; the input is not changed.
+ */
+export function computeTotals(
+  layout: CashRow[],
+  values: LineValues,
+  monthKeys: string[],
+): { resolved: LineValues; totals: Record<CashTotalCode, Record<string, number>> } {
+  const lines = lineRows(layout);
+  const resolved: LineValues = {};
+  for (const l of lines) resolved[l.code] = { ...(values[l.code] ?? {}) };
+  for (const parent of lines.filter((l) => l.hasChildren)) {
+    for (const k of monthKeys) {
+      resolved[parent.code][k] = lines
+        .filter((c) => c.parent === parent.code)
+        .reduce((s, c) => s + (resolved[c.code]?.[k] ?? 0), 0);
+    }
+  }
+
+  const top = lines.filter((l) => !l.parent);
+  const sumSection = (section: Section, k: string) =>
+    top.filter((l) => l.section === section).reduce((s, l) => s + resolved[l.code][k], 0);
+
+  const totals = {
+    total_receipts: {} as Record<string, number>,
+    total_payments: {} as Record<string, number>,
+    total_statutory: {} as Record<string, number>,
+    cfo: {} as Record<string, number>,
+    cfi: {} as Record<string, number>,
+    cff: {} as Record<string, number>,
+    net_change: {} as Record<string, number>,
+  };
+  for (const k of monthKeys) {
+    totals.total_receipts[k] = sumSection("receipts", k);
+    totals.total_payments[k] = sumSection("payments", k);
+    totals.total_statutory[k] = sumSection("statutory", k);
+    totals.cfo[k] = totals.total_receipts[k] - totals.total_payments[k] - totals.total_statutory[k];
+    totals.cfi[k] = -sumSection("investing", k);
+    totals.cff[k] = top
+      .filter((l) => l.section === "financing")
+      .reduce((s, l) => s + l.sign * resolved[l.code][k], 0);
+    totals.net_change[k] = totals.cfo[k] + totals.cfi[k] + totals.cff[k];
+  }
+  return { resolved, totals };
+}
+
+/** Opening and closing cash by month: each month opens where the one before closed. */
+export function cashBalances(
+  openingFirst: number,
+  netChange: Record<string, number>,
+  monthKeys: string[],
+): { opening: Record<string, number>; closing: Record<string, number> } {
+  const opening: Record<string, number> = {};
+  const closing: Record<string, number> = {};
+  let run = openingFirst;
+  for (const k of monthKeys) {
+    opening[k] = run;
+    run += netChange[k] ?? 0;
+    closing[k] = run;
+  }
+  return { opening, closing };
+}
