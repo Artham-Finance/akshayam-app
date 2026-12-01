@@ -47,7 +47,7 @@ export function CustomerTrendTable({
   }
 
   return (
-    <div className="table-frame">
+    <div className="table-frame" data-export-covered>
       <table className="w-full min-w-max border-collapse text-[13px]">
         <thead>
           <tr>

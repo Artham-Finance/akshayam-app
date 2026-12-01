@@ -129,7 +129,7 @@ export function VerticalCostApportionmentWideTable({
         {scale !== "abs" && ` All figures ${scaleLabel[scale].toLowerCase()}.`}
       </p>
 
-      <div className="table-frame">
+      <div className="table-frame" data-export-covered>
         <table className="min-w-max border-collapse text-[13px] w-full">
           <thead>
             <tr>

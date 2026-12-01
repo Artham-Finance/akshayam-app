@@ -97,7 +97,7 @@ export function CashStatementTable({
       {error && (
         <p className="mb-2 rounded-md border border-negative/25 bg-negative-tint px-3 py-2 text-[12.5px] text-negative">{error}</p>
       )}
-      <div className="table-frame overflow-x-auto">
+      <div className="table-frame overflow-x-auto" data-export-covered>
         <table className="w-full min-w-max border-collapse">
           <thead>
             <tr>

@@ -48,7 +48,7 @@ export function EstablishmentCostTable({
   const totals = { ...result.totals, ...foot };
 
   return (
-    <div className="table-frame">
+    <div className="table-frame" data-export-covered>
       <table className="w-full min-w-max border-collapse text-[13px]">
         <caption className="px-4 pb-3 text-left text-[11.5px] text-ink-muted">
           {caption ?? (

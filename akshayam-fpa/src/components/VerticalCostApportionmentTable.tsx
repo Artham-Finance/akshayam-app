@@ -133,7 +133,7 @@ export function VerticalCostApportionmentTable({
         booked to. If these figures look different from an earlier view, this is why.
       </p>
 
-      <div className="table-frame">
+      <div className="table-frame" data-export-covered>
         <table
           className={clsx("min-w-max border-collapse text-[13px]", showTotal ? "w-full" : "w-auto")}
         >

@@ -116,9 +116,9 @@ export function buildLayout(opts: {
       parent: "customers",
       hint: "What clients repaid of the expenses paid on their behalf, from the payments upload",
     }),
-    line("customers:other", "Advances and other receipts (balancing to the bank)", 1, "receipts", {
+    line("customers:other", "Receipts at the bank not in Collections (to reconcile)", 1, "receipts", {
       parent: "customers",
-      hint: "What the bank received from customers that is not a vertical's fee collection or an RI recovery: advances, receipts not yet allocated, timing",
+      hint: "What the bank received from customers that is not a vertical's fee collection or an RI recovery: advances, receipts not yet allocated, receipts for a different amount. The Receipts to reconcile sheet of the Excel lists them",
     }),
     line("other_receipts", "Other receipts", 1, "receipts", { hint: "Forecast: the other income budget" }),
   ];
@@ -224,6 +224,21 @@ export function computeTotals(
     totals.net_change[k] = totals.cfo[k] + totals.cfi[k] + totals.cff[k];
   }
   return { resolved, totals };
+}
+
+/**
+ * The last month shown as actual. A month is an actual one only when the ledger is posted through at least
+ * its 25th: a ledger posted to the 1st of December has December hardly begun, and December is then still a
+ * forecast month (the few postings it has are not mistaken for the month).
+ */
+export function lastActualMonthKey(writtenTo: string | null, firstMonthKey: string): string | null {
+  if (!writtenTo) return null;
+  let key = writtenTo.slice(0, 7);
+  if (Number(writtenTo.slice(8, 10)) < 25) {
+    const [y, m] = key.split("-").map(Number);
+    key = m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, "0")}`;
+  }
+  return key >= firstMonthKey ? key : null;
 }
 
 /** Opening and closing cash by month: each month opens where the one before closed. */

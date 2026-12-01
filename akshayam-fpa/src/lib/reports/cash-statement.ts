@@ -16,6 +16,7 @@ import {
   buildLayout,
   cashBalances,
   computeTotals,
+  lastActualMonthKey,
   emptyLineValues,
   lineRows,
   type CashRow,
@@ -68,6 +69,19 @@ export interface BillPayment {
   unmatched: number;
 }
 
+/** A customer receipt the bank ledger and the payments upload do not agree on: what makes the balancing line. */
+export interface ReceiptDifference {
+  company: string;
+  date: string;
+  customer: string;
+  /** what the bank ledger has for the customer that day (null: nothing) */
+  bank: number | null;
+  /** what the payments upload has (null: nothing) */
+  upload: number | null;
+  /** bank less upload */
+  difference: number;
+}
+
 export interface CashStatementResult {
   fyStartYear: number;
   months: CashStatementMonth[];
@@ -96,6 +110,8 @@ export interface CashStatementResult {
   } | null;
   /** the vendor payments of the actual months, each with the bills it was applied to */
   billPayments: BillPayment[];
+  /** the customer receipts of the actual months the bank ledger and the payments upload disagree on */
+  receiptDifferences: ReceiptDifference[];
 }
 
 /* ---------- classing a posting ---------- */
@@ -535,6 +551,64 @@ function gstLines(entries: [string, number][], gst: number): number[] | null {
   return null;
 }
 
+/**
+ * The receipts behind the "Advances and other receipts" line: the bank's receipts from customers against the
+ * payments upload's, day by day. A receipt is matched by its amount on the day, else by the customer's name
+ * on the day; what is left, or differs, is listed.
+ */
+async function receiptDifferencesFor(entityId: number, company: string, start: string, end: string): Promise<ReceiptDifference[]> {
+  const bank = await query<{ d: string; label: string; amt: number }>(
+    `select g.txn_date::text as d,
+            case when g.txn_type = 'transfer_fund'
+                 then coalesce((select string_agg(distinct oa.name, ' / ')
+                                  from gl_entries o join accounts oa on oa.id = o.account_id
+                                 where o.entity_id = g.entity_id and o.txn_type = g.txn_type and o.txn_date = g.txn_date
+                                   and coalesce(o.txn_number, '') = coalesce(g.txn_number, '')
+                                   and oa.group_code is distinct from 'cash'), 'Transfer')
+                 else btrim(coalesce(g.description, '')) end as label,
+            sum(g.debit - g.credit)::float8 as amt
+       from gl_entries g join accounts a on a.id = g.account_id
+      where g.entity_id = $1 and a.group_code = 'cash' and g.txn_type in ('customer_payment', 'transfer_fund')
+        and g.txn_date between $2 and $3
+      group by 1, 2
+     having abs(sum(g.debit - g.credit)) > 0.5`,
+    [entityId, start, end],
+  );
+  const upload = await query<{ d: string; label: string; amt: number }>(
+    `select p.payment_date::text as d, btrim(coalesce(p.customer_name, '')) as label, sum(p.amount_base)::float8 as amt
+       from payments p
+      where p.entity_id = $1 and p.payment_date between $2 and $3
+      group by 1, 2
+     having abs(sum(p.amount_base)) > 0.5`,
+    [entityId, start, end],
+  );
+
+  const norm = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const left = { bank: [...bank], upload: [...upload] };
+  // 1. the same amount on the same day
+  for (const b of [...left.bank]) {
+    const u = left.upload.find((x) => x.d === b.d && Math.abs(x.amt - b.amt) < 0.5);
+    if (u) {
+      left.bank.splice(left.bank.indexOf(b), 1);
+      left.upload.splice(left.upload.indexOf(u), 1);
+    }
+  }
+  const out: ReceiptDifference[] = [];
+  // 2. the same customer on the same day, for a different amount
+  for (const b of [...left.bank]) {
+    const u = left.upload.find((x) => x.d === b.d && norm(x.label) === norm(b.label) && norm(b.label) !== "");
+    if (u) {
+      left.bank.splice(left.bank.indexOf(b), 1);
+      left.upload.splice(left.upload.indexOf(u), 1);
+      out.push({ company, date: b.d, customer: b.label, bank: b.amt, upload: u.amt, difference: b.amt - u.amt });
+    }
+  }
+  // 3. what is on one side only
+  for (const b of left.bank) out.push({ company, date: b.d, customer: b.label || "(no name)", bank: b.amt, upload: null, difference: b.amt });
+  for (const u of left.upload) out.push({ company, date: u.d, customer: u.label || "(no name)", bank: null, upload: u.amt, difference: -u.amt });
+  return out.sort((a, b) => a.date.localeCompare(b.date) || Math.abs(b.difference) - Math.abs(a.difference));
+}
+
 /* ---------- one company ---------- */
 
 async function companyStatement(
@@ -626,6 +700,9 @@ async function companyStatement(
         gst.set(key, (gst.get(key) ?? 0) + Number(r.amt));
         continue;
       }
+      // Tax held back or charged on a bill is not what the bill was for, and what is paid to the government is
+      // its own payment: it never shares out a vendor payment or refund.
+      if (code && ["tds", "gst", "advance_tax", "prof_tax", "pf_esi"].includes(code)) continue;
       const line = code ? lines.find((l) => l.code === code) : undefined;
       if (!code || !line) continue;
       // By the bill itself (a payment carries the number of the bill it pays), and by payee, everything
@@ -972,6 +1049,7 @@ async function companyStatement(
     editable: true,
     balanceSheetCheck: null,
     billPayments,
+    receiptDifferences: actualEnd ? await receiptDifferencesFor(entityId, company.name, fyStart, actualEnd) : [],
   };
 }
 
@@ -1019,7 +1097,7 @@ async function buildCashStatementUnchecked(opts: { entity: Entity; fyStartYear: 
   const { entity, fyStartYear: fy } = opts;
   const months = fyMonths(fy);
   const writtenTo = await ledgerWrittenTo(entity.memberIds, fy);
-  const lastActualKey = writtenTo ? writtenTo.slice(0, 7) : null;
+  const lastActualKey = lastActualMonthKey(writtenTo, months[0].key);
   const actualEnd = lastActualKey ? months.find((m) => m.key === lastActualKey)!.end : null;
 
   const all = await listAllEntities();
@@ -1069,5 +1147,6 @@ async function buildCashStatementUnchecked(opts: { entity: Entity; fyStartYear: 
     editable: false,
     balanceSheetCheck: null,
     billPayments: parts.flatMap((p) => p.billPayments),
+    receiptDifferences: parts.flatMap((p) => p.receiptDifferences),
   };
 }

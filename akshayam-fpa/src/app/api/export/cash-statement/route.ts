@@ -117,6 +117,27 @@ export async function GET(request: Request) {
       rows: paymentRows,
       totals: true,
     });
+    // The customer receipts the bank ledger and the payments upload disagree on: the "Advances and other receipts" line.
+    addSheet(workbook, {
+      name: "Receipts to reconcile",
+      title: "Customer receipts: the bank ledger against the payments upload",
+      context: [
+        entity.name,
+        fyLabel(fy),
+        "These explain the Receipts at the bank not in Collections line (an advance paid back to the customer later is on the payments side); correct the side that is wrong",
+      ],
+      columns: [
+        { header: "Company", type: "text" },
+        { header: "Date", type: "date" },
+        { header: "Customer or account", type: "text", strong: true },
+        { header: "At the bank", type: "money" },
+        { header: "In the payments upload", type: "money" },
+        { header: "Difference (bank less upload)", type: "money", strong: true },
+      ],
+      rows: s.receiptDifferences.map((r) => [r.company, r.date, r.customer, r.bank, r.upload, r.difference]),
+      totals: true,
+    });
+
     const buffer = await workbook.xlsx.writeBuffer();
     return new NextResponse(buffer as ArrayBuffer, {
       headers: {
