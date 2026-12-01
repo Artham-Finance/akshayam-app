@@ -6,9 +6,9 @@ import { verticalScope, type Entity } from "@/lib/entity";
  * "what is this ₹65,000 actually made of". The statement itself only ever
  * carries month-summed figures (assemble(), compose.ts), so this is a
  * second, unaggregated read of the same accounts and window, kept separate
- * rather than threaded through assemble() so Balance Sheet and Cash Flow -
- * which also read that function, and can carry far more accounts - are not
- * paying for postings nobody asked to see.
+ * rather than threaded through assemble(), so the Balance Sheet, which also
+ * reads that function and can carry far more accounts, is not paying for
+ * postings nobody asked to see.
  */
 
 export interface StatementEntry {

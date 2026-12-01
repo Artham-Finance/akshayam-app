@@ -1,6 +1,7 @@
 import { query, queryOne } from "@/lib/db";
 import { listAllEntities, type Entity } from "@/lib/entity";
 import { fyBounds, fyMonths, type FyMonth } from "@/lib/period";
+import { collectionByMonthAndVertical } from "@/lib/reports/budget";
 import { ledgerWrittenTo } from "@/lib/reporting-period";
 import { ROWS, scorecardRowCodeFor } from "@/lib/reports/scorecard";
 import {
@@ -10,7 +11,7 @@ import {
 } from "@/lib/reports/scorecard-budget";
 import {
   NAMED_HEADS,
-  OTHER_EXPENSES,
+  OTHER_REST,
   buildLayout,
   cashBalances,
   computeTotals,
@@ -52,6 +53,20 @@ export interface CashStatementMonth {
   forecast: boolean;
 }
 
+/** One payment to a vendor and the bills it was applied to - to check a head of expense against the bills. */
+export interface BillPayment {
+  company: string;
+  payee: string;
+  /** the payment's date and its own number */
+  date: string;
+  number: string;
+  /** what left the bank */
+  paid: number;
+  matches: { bill: string; billDate: string; amount: number; heads: string }[];
+  /** the part of it no bill in the ledger could take */
+  unmatched: number;
+}
+
 export interface CashStatementResult {
   fyStartYear: number;
   months: CashStatementMonth[];
@@ -70,6 +85,8 @@ export interface CashStatementResult {
   reconciliation: { statement: number; ledger: number; gap: number } | null;
   /** a company's statement can be edited; the group's is the sum of its companies */
   editable: boolean;
+  /** the vendor payments of the actual months, each with the bills it was applied to */
+  billPayments: BillPayment[];
 }
 
 /* ---------- classing a posting ---------- */
@@ -149,6 +166,12 @@ interface CashLeg {
   cash: number;
   /** paid to (or received from) a partner: the payee is one whose bills are booked to a partner's current account */
   partner?: boolean;
+  /** who the bank paid, as the ledger names the payee */
+  payee?: string | null;
+  /** the payment's own number - the number of the bill it pays, in this ledger's export */
+  txnNumber?: string | null;
+  /** a payment to a vendor, taken whole (not leg by leg): classed by who was paid */
+  whole?: boolean;
 }
 
 /**
@@ -193,6 +216,8 @@ async function loadCashLegs(
     account_id: number | null;
     vertical_id: number | null;
     bank_desc: string | null;
+    whole: boolean;
+    txn_number: string | null;
     cash: number;
   }>(
     `with cashacc as (
@@ -221,28 +246,38 @@ async function loadCashLegs(
           and coalesce(g.txn_number, '') <> ''
         group by 1, 2, 3
      ),
+     -- A payment to a vendor (or a refund from one) is taken whole, as the bank had it, and classed by who it was:
+     -- the legs it clears (what is owed, the TDS held back) say nothing of what it was for.
+     bank_x as (
+       select b.*, (b.txn_type like 'vendor%' and coalesce(b.bank_desc, '') <> '') as whole from bank b
+     ),
      other as (
        select b.txn_type, b.txn_number, b.txn_date, o.account_id,
               coalesce(o.vertical_id, b.bank_v) as vertical_id, b.bank_desc, sum(o.debit - o.credit) as amt
-         from bank b
+         from bank_x b
          join gl_entries o
            on o.entity_id = $1 and o.txn_type = b.txn_type and o.txn_number = b.txn_number
           and o.txn_date = b.txn_date and o.account_id not in (select id from cashacc)
+        where not b.whole
         group by 1, 2, 3, 4, 5, 6
      ),
      resid as (
        select b.txn_type, b.txn_date, b.bank_v, b.bank_desc, b.net + coalesce(sum(l.amt), 0) as residual
-         from bank b
+         from bank_x b
          left join other l on l.txn_type = b.txn_type and l.txn_number = b.txn_number and l.txn_date = b.txn_date
+        where not b.whole
         group by b.txn_type, b.txn_number, b.txn_date, b.net, b.bank_v, b.bank_desc
      )
-     select to_char(txn_date, 'YYYY-MM') as m, txn_type, account_id, vertical_id, bank_desc, sum(cash)::float8 as cash
+     select to_char(txn_date, 'YYYY-MM') as m, txn_type, account_id, vertical_id, bank_desc, whole, txn_number,
+            sum(cash)::float8 as cash
        from (
-         select txn_type, txn_date, account_id, vertical_id, bank_desc, -amt as cash from other
+         select txn_type, txn_date, account_id, vertical_id, bank_desc, false as whole, null::text as txn_number, -amt as cash from other
          union all
-         select txn_type, txn_date, null::int, bank_v, bank_desc, residual from resid where abs(residual) > 0.004
+         select txn_type, txn_date, null::int, bank_v, bank_desc, false, null::text, residual from resid where abs(residual) > 0.004
+         union all
+         select txn_type, txn_date, null::int, bank_v, bank_desc, true, txn_number::text, net from bank_x where whole
        ) x
-      group by 1, 2, 3, 4, 5`,
+      group by 1, 2, 3, 4, 5, 6, 7`,
     [entityId, start, end],
   );
   for (const r of numbered) {
@@ -253,6 +288,9 @@ async function loadCashLegs(
       verticalId: r.vertical_id,
       cash: Number(r.cash),
       partner: !!r.bank_desc && payees.has(r.bank_desc),
+      payee: r.bank_desc,
+      whole: r.whole,
+      txnNumber: r.txn_number,
     });
   }
 
@@ -288,6 +326,9 @@ async function loadCashLegs(
     for (const b of bankLegs) {
       if (b.payee && payees.has(b.payee)) {
         legs.push({ m: b.d.slice(0, 7), txnType: b.txn_type, account: null, verticalId: null, cash: Number(b.net), partner: true });
+      } else if (b.payee && b.txn_type.startsWith("vendor")) {
+        // A payment to (or refund from) a vendor with no number: taken whole, by who it was.
+        legs.push({ m: b.d.slice(0, 7), txnType: b.txn_type, account: null, verticalId: null, cash: Number(b.net), payee: b.payee, whole: true });
       } else {
         pool(b.txn_type, b.d).bank.push(Number(b.net));
       }
@@ -373,6 +414,8 @@ function notableHeads(byHead: Map<string, number>): ExpenseHead[] {
 
 interface Hints {
   notable: ExpenseHead[];
+  /** the accounts folded into "all other expenses", largest first */
+  others: ExpenseHead[];
   verticals: { code: string; label: string }[];
 }
 
@@ -401,6 +444,16 @@ async function hintsFor(companies: Entity[], fy: number, actualEnd: string | nul
 
   const withReceipts = await verticalsWithReceipts(companies.map((c) => c.id), start, actualEnd);
   const found = new Map(withReceipts.map((v) => [v.code, v.name]));
+  // and those the payments upload allocated fee receipts to
+  if (actualEnd) {
+    const collected = await collectionByMonthAndVertical({
+      entityIds: companies.map((c) => c.id),
+      verticalIds: null,
+      verticalId: null,
+      window: { start, end: actualEnd },
+    });
+    for (const c of collected) if (c.code && c.name && !found.has(c.code)) found.set(c.code, c.name);
+  }
   // Verticals the revised budget gives a collection budget to, though nothing has been received yet.
   if (hasRevisedBudget(fy)) {
     const budgeted = await query<{ code: string; name: string; slug: string }>(
@@ -419,10 +472,25 @@ async function hintsFor(companies: Entity[], fy: number, actualEnd: string | nul
     const i = rc ? ROWS.findIndex((r) => r.code === rc) : -1;
     return i === -1 ? 999 : i;
   };
+  // Named as the Collections tab names them ("Vijay - Disputes, Litigation & Resolution"), where the budget does.
+  const display = await query<{ code: string; label: string }>(
+    `select v.code, max(b.display_name) as label
+       from budgets b join verticals v on v.id = b.vertical_id
+      where b.entity_id = any($1::int[]) and b.fy_start_year = $2 and b.measure = 'collection' and b.display_name is not null
+      group by v.code`,
+    [companies.map((c) => c.id), fy],
+  );
+  const named = new Map(display.map((d) => [d.code, d.label]));
   const verticals = [...found.entries()]
-    .map(([code, label]) => ({ code, label }))
+    .map(([code, label]) => ({ code, label: named.get(code) ?? label }))
     .sort((a, b) => order(a.code) - order(b.code) || a.label.localeCompare(b.label));
-  return { notable: notableHeads(byHead), verticals };
+  const notable = notableHeads(byHead);
+  const shown = new Set([...NAMED_HEADS.map((h) => h.code), ...notable.map((h) => h.code)]);
+  const others = [...byHead.entries()]
+    .filter(([code]) => code.startsWith("head:") && !shown.has(code))
+    .sort((a, b) => b[1] - a[1])
+    .map(([code]) => ({ code: `other:${code.slice(5)}`, label: code.slice(5) }));
+  return { notable, others, verticals };
 }
 
 /* ---------- one company ---------- */
@@ -449,8 +517,12 @@ async function companyStatement(
     if (!v[code]) return;
     if (k in v[code]) v[code][k] += amount;
   };
-  /** a head that is not named or notable is "all other expenses" */
-  const fold = (head: string) => (codes.has(head) ? head : OTHER_EXPENSES.code);
+  /** a head that is not named or notable is one of the accounts under "all other expenses" */
+  const fold = (head: string) => {
+    if (codes.has(head)) return head;
+    const child = head.startsWith("head:") ? `other:${head.slice(5)}` : "";
+    return child && codes.has(child) ? child : OTHER_REST;
+  };
 
   const [accounts, verticalRows, weights] = await Promise.all([
     loadAccounts(entityId),
@@ -459,18 +531,217 @@ async function companyStatement(
   ]);
   const verticalCode = new Map(verticalRows.map((v) => [v.id, v.code]));
 
+  /**
+   * What the year's bills were for, by line of the statement: the expense heads, but also what is not an
+   * expense (investments, fixed assets) - a payment to a vendor is any of them, and sharing it over the
+   * expense heads alone would load them with what is not theirs. Salaries are left out (paid against
+   * their own payable, and classed directly), as are the partners' current accounts (found by payee) and
+   * GST on a bill (it follows the expense it came with).
+   */
+  const billWeights = async (): Promise<{
+    byPayee: Map<string, Map<string, number>>;
+    byNumber: Map<string, Map<string, number>>;
+    bills: Map<string, { payee: string; number: string; date: string; mix: Map<string, number>; payable: number }>;
+  }> => {
+    const rows = await query<{
+      payee: string | null;
+      number: string | null;
+      d: string;
+      name: string;
+      zoho_type: string | null;
+      group_code: string | null;
+      cf_category: string | null;
+      amt: number;
+    }>(
+      `select lower(btrim(g.description)) as payee, g.txn_number as number, min(g.txn_date)::text as d, a.name, a.zoho_type, a.group_code, a.cf_category,
+              sum(g.debit - g.credit)::float8 as amt
+         from gl_entries g join accounts a on a.id = g.account_id
+        where g.entity_id = $1 and g.txn_date <= $2 and g.txn_type in ('bill', 'vendor_credit')
+          and a.zoho_type not in ('accounts_payable', 'equity') and a.cf_category is distinct from 'cash'
+        group by 1, 2, 4, 5, 6, 7
+       having sum(g.debit - g.credit) > 0`,
+      [entityId, actualEnd],
+    );
+    const byPayee = new Map<string, Map<string, number>>();
+    const byNumber = new Map<string, Map<string, number>>();
+    const bills = new Map<string, { payee: string; number: string; date: string; mix: Map<string, number>; payable: number }>();
+    for (const r of rows) {
+      const t = classify("bill", { id: 0, name: r.name, zoho_type: r.zoho_type, group_code: r.group_code, cf_category: r.cf_category });
+      let code: string | null = null;
+      if (t.kind === "expense") code = fold(t.head);
+      else if (t.kind === "line") code = t.code;
+      // What a bill is for that is not an expense (an advance to a vendor, a deposit) is another payment;
+      // GST on a bill (input credit, reverse charge) follows what it was charged on. A customer's credit, paid back, is a refund.
+      else if (t.kind === "pool") code = /input|reverse charge|rcm|gst/i.test(r.name) ? null : "other_payments";
+      else if (t.kind === "customers") code = "customers:none";
+      const line = code ? lines.find((l) => l.code === code) : undefined;
+      if (!code || !line) continue;
+      // By the bill itself (a payment carries the number of the bill it pays), and by payee, everything
+      // the payee was billed for - for a payment that settles several bills, or none we can find.
+      if (r.number && r.payee) {
+        const key = `${r.payee}|${r.number}`;
+        const bill = bills.get(key) ?? { payee: r.payee, number: r.number, date: r.d, mix: new Map<string, number>(), payable: 0 };
+        bill.mix.set(code, (bill.mix.get(code) ?? 0) + Number(r.amt));
+        if (r.d < bill.date) bill.date = r.d;
+        bills.set(key, bill);
+      }
+      if (r.number) {
+        const mix = byNumber.get(r.number) ?? new Map<string, number>();
+        mix.set(code, (mix.get(code) ?? 0) + Number(r.amt));
+        byNumber.set(r.number, mix);
+      }
+      if (r.payee) {
+        const mix = byPayee.get(r.payee) ?? new Map<string, number>();
+        mix.set(code, (mix.get(code) ?? 0) + Number(r.amt));
+        byPayee.set(r.payee, mix);
+      }
+    }
+    // What each bill came to payable: the payable accounts' credit, after any TDS held back.
+    const payable = await query<{ payee: string; number: string; amt: number }>(
+      `select lower(btrim(g.description)) as payee, g.txn_number as number, sum(g.credit - g.debit)::float8 as amt
+         from gl_entries g join accounts a on a.id = g.account_id
+        where g.entity_id = $1 and g.txn_date <= $2 and g.txn_type = 'bill' and a.zoho_type = 'accounts_payable'
+          and coalesce(g.txn_number, '') <> '' and coalesce(btrim(g.description), '') <> ''
+        group by 1, 2
+       having sum(g.credit - g.debit) > 0`,
+      [entityId, actualEnd],
+    );
+    for (const r of payable) {
+      const bill = bills.get(`${r.payee}|${r.number}`);
+      if (bill) bill.payable = Number(r.amt);
+    }
+    return { byPayee, byNumber, bills };
+  };
+
+  /**
+   * Apply each vendor payment to the bills it paid, and read the head of expense off the bills - the
+   * way a person would: find the bill that booked the expense, see how much of it has been paid, and
+   * take the payment to that expense. A payment carries the number of the bill it pays; where it does
+   * not (or pays more), it goes to that payee's oldest bills still open. What no bill can take is
+   * shared over what the payee has been billed for, or - a payee with no bills - is "other payments".
+   * Payments are taken from the start of the ledger so a bill part-paid in an earlier month is part-paid.
+   */
+  const applyPayments = async (mixes: Awaited<ReturnType<typeof billWeights>>) => {
+    const labelOf = (code: string) => lines.find((l) => l.code === code)?.label ?? code;
+    const heads = (mix: Map<string, number>) => {
+      const total = [...mix.values()].reduce((sum, v) => sum + v, 0);
+      return [...mix.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .map(([c, w]) => `${labelOf(c)} ${Math.round((w / total) * 100)}%`)
+        .join(", ");
+    };
+    const payments = await query<{ payee: string; d: string; num: string; paid: number }>(
+      `select lower(btrim(g.description)) as payee, g.txn_date::text as d, coalesce(g.txn_number, '') as num,
+              sum(g.credit - g.debit)::float8 as paid
+         from gl_entries g join accounts a on a.id = g.account_id
+        where g.entity_id = $1 and g.txn_date <= $2 and a.cf_category = 'cash' and g.txn_type = 'vendor_payment'
+          and coalesce(btrim(g.description), '') <> ''
+        group by 1, 2, 3
+       having sum(g.credit - g.debit) > 0
+        order by 2, 3`,
+      [entityId, actualEnd],
+    );
+
+    const open = new Map<string, { number: string; date: string; remaining: number; mix: Map<string, number> }[]>();
+    for (const b of mixes.bills.values()) {
+      if (b.payable <= 0) continue;
+      const list = open.get(b.payee) ?? [];
+      list.push({ number: b.number, date: b.date, remaining: b.payable, mix: b.mix });
+      open.set(b.payee, list);
+    }
+    for (const list of open.values()) list.sort((a, b) => a.date.localeCompare(b.date) || a.number.localeCompare(b.number));
+
+    const alloc = new Map<string, Map<string, number>>();
+    const audit: BillPayment[] = [];
+    for (const pay of payments) {
+      const inYear = pay.d >= fyStart;
+      const out = new Map<string, number>();
+      const matches: BillPayment["matches"] = [];
+      let left = pay.paid;
+      const bills = open.get(pay.payee) ?? [];
+      const take = (bill: (typeof bills)[number], amount: number) => {
+        const x = Math.min(amount, bill.remaining);
+        if (x <= 0.004) return 0;
+        bill.remaining -= x;
+        const total = [...bill.mix.values()].reduce((sum, v) => sum + v, 0);
+        for (const [code, w] of bill.mix) out.set(code, (out.get(code) ?? 0) + (x * w) / total);
+        matches.push({ bill: bill.number, billDate: bill.date, amount: x, heads: heads(bill.mix) });
+        return x;
+      };
+      // its own bill first, then the oldest still open
+      const own = bills.find((b) => b.number === pay.num && b.remaining > 0.004);
+      if (own) left -= take(own, left);
+      for (const bill of bills) {
+        if (left <= 0.004) break;
+        left -= take(bill, left);
+      }
+      let unmatched = 0;
+      if (left > 0.004) {
+        unmatched = left;
+        const mix = mixes.byPayee.get(pay.payee);
+        const total = mix ? [...mix.values()].reduce((sum, v) => sum + v, 0) : 0;
+        if (mix && total > 0) for (const [code, w] of mix) out.set(code, (out.get(code) ?? 0) + (left * w) / total);
+        else out.set("other_payments", (out.get("other_payments") ?? 0) + left);
+      }
+      if (inYear) {
+        const key = `${pay.payee}|${pay.d.slice(0, 7)}|${pay.num}`;
+        const into = alloc.get(key) ?? new Map<string, number>();
+        for (const [code, v] of out) into.set(code, (into.get(code) ?? 0) + v);
+        alloc.set(key, into);
+        audit.push({ company: company.name, payee: pay.payee, date: pay.d, number: pay.num, paid: pay.paid, matches, unmatched });
+      }
+    }
+    return { alloc, audit };
+  };
+
+  let billPayments: BillPayment[] = [];
+
   /* ----- actuals ----- */
   if (actualEnd) {
     const legs = await loadCashLegs(entityId, fyStart, actualEnd, accounts, await partnerPayees(entityId));
-    // What is spent on the heads (non-salary: salaries are paid against their own payable), to share a payment by.
-    const poolWeights = [...weights.byHead.entries()].filter(([h]) => h !== "salaries");
-    const poolTotal = poolWeights.reduce((s, [, v]) => s + v, 0);
+    const mixes = await billWeights();
+    const applied = await applyPayments(mixes);
+    billPayments = applied.audit;
+    /**
+     * Share a payment of `amount` (positive, paid out) over what its bill - or, failing that, its payee's
+     * bills - were for. With no bill to go by it is "other payments": spreading it over the year's bills
+     * would put some of it on rent, and a recurring payment would no longer read as the same each month.
+     */
+    const share = (m: string, amount: number, mix?: Map<string, number>) => {
+      const use = mix && mix.size > 0 ? mix : undefined;
+      const total = use ? [...use.values()].reduce((sum, v) => sum + v, 0) : 0;
+      if (!use || total <= 0) {
+        add(values, "other_payments", m, amount);
+        return;
+      }
+      for (const [code, w] of use) {
+        const sign = lines.find((l) => l.code === code)?.sign ?? -1;
+        // a receipt line (a customer's credit paid back) is reduced by the payment
+        add(values, code, m, (sign === -1 ? 1 : -1) * ((amount * w) / total));
+      }
+    };
 
     for (const leg of legs) {
       if (!(leg.m in values.customers)) continue;
       // Paid to a partner (salary, drawings, variable pay): the partners' line, whatever it was booked against.
       if (leg.partner) {
         add(values, "drawings", leg.m, -leg.cash);
+        continue;
+      }
+      // A payment to a vendor: by the bills it was applied to. A refund from a vendor (cash in) goes
+      // the way of the vendor's bills.
+      if (leg.whole) {
+        const done = leg.cash < 0 && leg.payee ? applied.alloc.get(`${leg.payee}|${leg.m}|${leg.txnNumber ?? ""}`) : undefined;
+        if (done) {
+          const total = [...done.values()].reduce((sum, v) => sum + v, 0);
+          for (const [code, v] of done) {
+            const sign = lines.find((l) => l.code === code)?.sign ?? -1;
+            add(values, code, leg.m, (sign === -1 ? 1 : -1) * ((-leg.cash * v) / total));
+          }
+        } else {
+          const mix = (leg.txnNumber ? mixes.byNumber.get(leg.txnNumber) : undefined) ?? (leg.payee ? mixes.byPayee.get(leg.payee) : undefined);
+          share(leg.m, -leg.cash, mix);
+        }
         continue;
       }
       const t = classify(leg.txnType, leg.account);
@@ -483,11 +754,45 @@ async function companyStatement(
         add(values, t.code, leg.m, l.sign * leg.cash);
       } else if (t.kind === "expense") {
         add(values, fold(t.head), leg.m, -leg.cash);
-      } else if (poolTotal > 0) {
-        for (const [head, w] of poolWeights) add(values, fold(head), leg.m, (-leg.cash * w) / poolTotal);
       } else {
-        add(values, OTHER_EXPENSES.code, leg.m, -leg.cash);
+        // Paid against what is owed, with no payee to go by: other payments.
+        add(values, "other_payments", leg.m, -leg.cash);
       }
+    }
+
+    /*
+     * Receipts from customers: the total is what the bank received (the ledger). It is shown by vertical as
+     * the Collections tab has it - fee receipts by vertical, from the payments upload - with the
+     * reimbursement recoveries and what is left (advances, receipts not yet allocated, timing) on lines of
+     * their own, so the verticals agree with Collections month by month and the whole still ties to the bank.
+     */
+    const customerChildren = lines.filter((l) => l.parent === "customers").map((l) => l.code);
+    const feeCodes = customerChildren.filter((c) => c !== "customers:ri" && c !== "customers:other");
+    const fee = await collectionByMonthAndVertical({
+      entityIds: [entityId],
+      verticalIds: null,
+      verticalId: null,
+      window: { start: fyStart, end: actualEnd },
+    });
+    const ri = await query<{ m: string; v: number }>(
+      `select to_char(p.payment_date, 'YYYY-MM') as m, sum(a.amount_base)::float8 as v
+         from payment_allocations a join payments p on p.id = a.payment_id
+        where a.entity_id = $1 and a.is_reimbursement and p.payment_date between $2 and $3
+        group by 1`,
+      [entityId, fyStart, actualEnd],
+    );
+    for (const m of months) {
+      if (lastActualKey && m.key > lastActualKey) continue;
+      const k = m.key;
+      const bank = customerChildren.reduce((sum, c) => sum + values[c][k], 0);
+      for (const c of customerChildren) values[c][k] = 0;
+      for (const f of fee.filter((x) => x.month === k)) {
+        const code = f.code && verticalCodes.has(f.code) ? `customers:${f.code}` : "customers:none";
+        values[feeCodes.includes(code) ? code : "customers:none"][k] += f.actual;
+      }
+      values["customers:ri"][k] = ri.find((x) => x.m === k)?.v ?? 0;
+      const shown = feeCodes.reduce((sum, c) => sum + values[c][k], 0) + values["customers:ri"][k];
+      values["customers:other"][k] = bank - shown;
     }
   }
 
@@ -519,12 +824,12 @@ async function companyStatement(
       const shares = weights.byGroup.get(group);
       const total = shares ? [...shares.values()].reduce((s, v) => s + v, 0) : 0;
       if (!shares || total === 0) {
-        add(defaults, OTHER_EXPENSES.code, k, b);
+        add(defaults, OTHER_REST, k, b);
       } else {
         for (const [head, v] of shares) add(defaults, fold(head), k, (b * v) / total);
       }
     }
-    add(defaults, OTHER_EXPENSES.code, k, budget("osb_expenses", k));
+    add(defaults, OTHER_REST, k, budget("osb_expenses", k));
     // The budget holds reimbursements as the recovery (income less expense); a cost is its opposite.
     add(defaults, "reimbursements", k, -budget("reimbursements", k));
     add(defaults, "interest", k, budget("finance_cost", k));
@@ -591,6 +896,7 @@ async function companyStatement(
     openingCash,
     reconciliation,
     editable: true,
+    billPayments,
   };
 }
 
@@ -610,6 +916,7 @@ export async function buildCashStatement(opts: { entity: Entity; fyStartYear: nu
   const hints = await hintsFor(companies, fy, actualEnd);
   const layout = buildLayout({
     notableHeads: hints.notable,
+    otherHeads: hints.others,
     verticals: [...hints.verticals, { code: "none", label: "Not attributed to a vertical" }],
   });
 
@@ -647,5 +954,6 @@ export async function buildCashStatement(opts: { entity: Entity; fyStartYear: nu
         }
       : null,
     editable: false,
+    billPayments: parts.flatMap((p) => p.billPayments),
   };
 }

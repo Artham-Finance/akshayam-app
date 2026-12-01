@@ -25,7 +25,8 @@ import {
   ledgerAsOfLabel,
   ledgerWrittenTo,
 } from "@/lib/reporting-period";
-import { buildBudgetVsActual } from "@/lib/reports/budget";
+import { buildBudgetVsActual, collectionByMonthAndVertical } from "@/lib/reports/budget";
+import { CollectionByMonthTable, type MonthlyRow } from "@/components/CollectionByMonthTable";
 import { isDrill, runDrill, UNTRACEABLE_RECEIPT } from "@/lib/reports/drilldowns";
 import { listCustomers } from "@/lib/reports/customer-statement";
 import { cmrgaCollected } from "@/lib/reports/cmrga-receivables";
@@ -311,6 +312,38 @@ export default async function CollectionsPage({
      * convention and the same rule the Revenue page follows.
      */
     const leadWindow = period.cumulative ?? period;
+
+    // Collections month by month, by vertical, over the window the table above is struck on: the same
+    // receipts, so its Actual is the corner of this table.
+    const monthlyActual = await collectionByMonthAndVertical({
+      entityIds: entity.memberIds,
+      verticalIds: entity.verticalIds,
+      verticalId,
+      window: { start: leadWindow.start, end: leadWindow.end },
+    });
+    const gridMonths = fyMonths(fy).map((m) => ({
+      key: m.key,
+      label: m.label,
+      inWindow: m.key >= leadWindow.start.slice(0, 7) && m.key <= leadWindow.end.slice(0, 7),
+    }));
+    const gridKey = (code: string | null, id: number | null) => code ?? (id === null ? "unassigned" : `id:${id}`);
+    const gridByKey = new Map<string, MonthlyRow>();
+    const gridRows: MonthlyRow[] = budget.rows.map((r) => {
+      const row: MonthlyRow = { name: r.name, note: r.unattributed ? "no vertical" : undefined, byMonth: {} };
+      gridByKey.set(r.unattributed ? "unassigned" : (r.code ?? `name:${r.name}`), row);
+      return row;
+    });
+    for (const a of monthlyActual) {
+      const key = gridKey(a.code, a.verticalId);
+      let row = gridByKey.get(key);
+      if (!row) {
+        // receipts of a vertical the table above does not list
+        row = { name: a.name ?? "Not attributed to a vertical", note: a.verticalId === null ? "no vertical" : "not budgeted", byMonth: {} };
+        gridByKey.set(key, row);
+        gridRows.push(row);
+      }
+      row.byMonth[a.month] = (row.byMonth[a.month] ?? 0) + a.actual;
+    }
     // Part of the Actual: what the vertical collected on the receivables shifted to it from the
     // discontinued CMRGA (nothing, for a view that has none shifted to it).
     const fromCmrga = await cmrgaCollected(
@@ -592,6 +625,21 @@ export default async function CollectionsPage({
                 the figure above.
               </p>
             )}
+          </Card>
+
+          <Card padded={false}>
+            <div className="px-4 pt-4 sm:px-5">
+              <CardTitle
+                hint={`${dateLabel(leadWindow.start)} - ${dateLabel(leadWindow.end)} · the same collections as the table above`}
+              >
+                Collections by vertical and month
+              </CardTitle>
+            </div>
+            <CollectionByMonthTable months={gridMonths} rows={gridRows} />
+            <p className="px-4 pb-4 pt-3 text-[11.5px] text-ink-muted sm:px-5">
+              Fee receipts, reimbursement recoveries left out. Every row and every month ends in a total; the total in the corner is
+              the Actual of the table above. Months after the period are left blank.
+            </p>
           </Card>
 
           <Card>

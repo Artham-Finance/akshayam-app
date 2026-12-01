@@ -60,6 +60,8 @@ export const NAMED_HEADS: ExpenseHead[] = [
 ];
 
 export const OTHER_EXPENSES: ExpenseHead = { code: "other_expenses", label: "All other expenses" };
+/** What is under "all other expenses" that no account is itemised for. */
+export const OTHER_REST = "other:rest";
 
 /** Every line that is not a head of expense or a breakup row. */
 export const STATIC_LINE_CODES = [
@@ -82,7 +84,6 @@ export const STATIC_LINE_CODES = [
   "rent",
   "electricity",
   "accounting",
-  "other_expenses",
 ];
 
 export function buildLayout(opts: {
@@ -90,6 +91,8 @@ export function buildLayout(opts: {
   notableHeads: ExpenseHead[];
   /** the verticals receipts are broken up by */
   verticals: { code: string; label: string }[];
+  /** the accounts that make up "all other expenses", largest first (codes "other:<account>") */
+  otherHeads: ExpenseHead[];
 }): CashRow[] {
   const line = (
     code: string,
@@ -102,15 +105,24 @@ export function buildLayout(opts: {
   const receipts: CashRow[] = [
     line("customers", "Receipts from customers", 1, "receipts", {
       hasChildren: true,
-      hint: "Forecast: the collection budget (108% of the revised revenue budget), by vertical",
+      hint: "By vertical, the fee collections of the Collections tab. Forecast: the collection budget (108% of the revised revenue budget)",
     }),
     ...opts.verticals.map((v) =>
       line(`customers:${v.code}`, v.label, 1, "receipts", { parent: "customers" }),
     ),
+    line("customers:ri", "Reimbursement recoveries from clients (RI)", 1, "receipts", {
+      parent: "customers",
+      hint: "What clients repaid of the expenses paid on their behalf, from the payments upload",
+    }),
+    line("customers:other", "Advances and other receipts (balancing to the bank)", 1, "receipts", {
+      parent: "customers",
+      hint: "What the bank received from customers that is not a vertical's fee collection or an RI recovery: advances, receipts not yet allocated, timing",
+    }),
     line("other_receipts", "Other receipts", 1, "receipts", { hint: "Forecast: the other income budget" }),
   ];
 
-  const heads = [...NAMED_HEADS, ...opts.notableHeads, OTHER_EXPENSES];
+  const heads = [...NAMED_HEADS, ...opts.notableHeads];
+  const others: ExpenseHead[] = [...opts.otherHeads, { code: OTHER_REST, label: "Other (not itemised)" }];
   return [
     { kind: "heading", label: "Cash flows from operating activities" },
     { kind: "subheading", label: "Receipts" },
@@ -122,7 +134,14 @@ export function buildLayout(opts: {
         hint: "Forecast: the budget of the head's group (team cost, direct cost, overheads), shared by this year's spend",
       }),
     ),
-    line("reimbursements", "Reimbursements paid (net)", -1, "payments", { hint: "Forecast: the reimbursements budget" }),
+    line(OTHER_EXPENSES.code, OTHER_EXPENSES.label, -1, "payments", {
+      hasChildren: true,
+      hint: "Every other head of expense, account by account; open the line",
+    }),
+    ...others.map((h) => line(h.code, h.label, -1, "payments", { parent: OTHER_EXPENSES.code })),
+    line("reimbursements", "Reimbursable expenses paid for clients (RI)", -1, "payments", {
+      hint: "Paid on a client’s behalf (stamp duty, MCA fees and the like) and billed back as RI invoices; the clients’ repayments are in receipts from customers. Forecast: the reimbursements budget (its net cost)",
+    }),
     line("interest", "Interest and bank charges", -1, "payments", { hint: "Forecast: the interest budget" }),
     line("other_payments", "Other payments", -1, "payments"),
     { kind: "total", code: "total_payments", label: "Total payments" },
