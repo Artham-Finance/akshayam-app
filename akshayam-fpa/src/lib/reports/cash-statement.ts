@@ -3,6 +3,7 @@ import { listAllEntities, type Entity } from "@/lib/entity";
 import { fyBounds, fyMonths, type FyMonth } from "@/lib/period";
 import { collectionByMonthAndVertical } from "@/lib/reports/budget";
 import { ledgerWrittenTo } from "@/lib/reporting-period";
+import { buildBalanceSheet } from "@/lib/reports/statements";
 import { ROWS, scorecardRowCodeFor } from "@/lib/reports/scorecard";
 import {
   COLLECTION_BUDGET_RATIO,
@@ -85,6 +86,14 @@ export interface CashStatementResult {
   reconciliation: { statement: number; ledger: number; gap: number } | null;
   /** a company's statement can be edited; the group's is the sum of its companies */
   editable: boolean;
+  /** the closing cash of the last actual month against the Balance Sheet's cash at the same date */
+  balanceSheetCheck: {
+    statement: number;
+    balanceSheet: number;
+    gap: number;
+    /** every actual month's closing cash against the Balance Sheet's, the months that differ first */
+    months: { key: string; label: string; statement: number; balanceSheet: number; gap: number }[];
+  } | null;
   /** the vendor payments of the actual months, each with the bills it was applied to */
   billPayments: BillPayment[];
 }
@@ -107,10 +116,21 @@ export function headOf(accountName: string): string {
   if (/salar|stipend|wages?\b|incentive|bonus/.test(n)) return "salaries";
   if (/professional\s*fee/.test(n)) return "professional";
   if (/consult/.test(n)) return "consultants";
-  if (/\brent|rental/.test(n)) return "rent";
+  // The rent expense account is the office's; any other rent (a flat, equipment, a branch) is not.
+  if (/^rent( expense)?$/.test(n.trim())) return "rent_acct";
+  if (/\brent|rental/.test(n)) return "other_rent";
   if (/electric/.test(n)) return "electricity";
   if (/accounting/.test(n)) return "accounting";
   return `head:${accountName.trim()}`;
+}
+
+/** The office's two landlords: only what is paid to them is office rent. */
+const OFFICE_LANDLORDS = /sethupathy|sangeetha/i;
+
+/** Rent is office rent when it is paid to the office's landlords, and other rent when it is paid to anyone else. */
+function rentTarget(code: string, payee: string | null | undefined): string {
+  if (code !== "rent" && code !== "other:rent") return code;
+  return OFFICE_LANDLORDS.test(payee ?? "") ? "rent" : "other:rent";
 }
 
 type Target =
@@ -221,7 +241,7 @@ async function loadCashLegs(
     cash: number;
   }>(
     `with cashacc as (
-       select id from accounts where entity_id = $1 and cf_category = 'cash'
+       select id from accounts where entity_id = $1 and group_code = 'cash'
      ),
      bank as (
        select g.txn_type, g.txn_number, g.txn_date, sum(g.debit - g.credit) as net,
@@ -229,7 +249,7 @@ async function loadCashLegs(
               -- the payments upload allocated most of the receipt to
               coalesce(max(g.vertical_id), max(pv.vertical_id)) as bank_v,
               -- who the bank leg is made out to
-              max(lower(btrim(g.description))) filter (where a0.cf_category = 'cash') as bank_desc
+              max(lower(btrim(g.description))) filter (where a0.group_code = 'cash') as bank_desc
          from gl_entries g
          join accounts a0 on a0.id = g.account_id
          left join lateral (
@@ -301,7 +321,7 @@ async function loadCashLegs(
     `select g.txn_type, g.txn_date::text as d, (g.debit - g.credit)::float8 as net, lower(btrim(g.description)) as payee
        from gl_entries g join accounts a on a.id = g.account_id
       where g.entity_id = $1 and g.txn_date between $2 and $3
-        and a.cf_category = 'cash' and coalesce(g.txn_number, '') = ''`,
+        and a.group_code = 'cash' and coalesce(g.txn_number, '') = ''`,
     [entityId, start, end],
   );
   if (bankLegs.length > 0) {
@@ -309,11 +329,11 @@ async function loadCashLegs(
       `select g.txn_type, g.txn_date::text as d, g.account_id, g.vertical_id, (g.debit - g.credit)::float8 as amt
          from gl_entries g join accounts a on a.id = g.account_id
         where g.entity_id = $1 and g.txn_date between $2 and $3
-          and a.cf_category is distinct from 'cash' and coalesce(g.txn_number, '') = ''
+          and a.group_code is distinct from 'cash' and coalesce(g.txn_number, '') = ''
           and (g.txn_type, g.txn_date) in (
                 select g2.txn_type, g2.txn_date from gl_entries g2 join accounts a2 on a2.id = g2.account_id
                  where g2.entity_id = $1 and g2.txn_date between $2 and $3
-                   and a2.cf_category = 'cash' and coalesce(g2.txn_number, '') = '')`,
+                   and a2.group_code = 'cash' and coalesce(g2.txn_number, '') = '')`,
       [entityId, start, end],
     );
     const pools = new Map<string, { bank: number[]; others: { account_id: number; vertical_id: number | null; amt: number; used: boolean }[] }>();
@@ -493,6 +513,28 @@ async function hintsFor(companies: Entity[], fy: number, actualEnd: string | nul
   return { notable, others, verticals };
 }
 
+/**
+ * Which of a bill's expense lines its GST was charged on. A bill's GST is one figure in the ledger, not a
+ * figure per line; if a bill has a taxed line and an exempt one (maintenance and electricity), the GST
+ * belongs to the taxed one. It is found as the lines whose total at a standard rate (18, 12, 5, 28%) is
+ * the GST - and only when that is the single way to make it. Null when it is not clear.
+ */
+function gstLines(entries: [string, number][], gst: number): number[] | null {
+  const n = entries.length;
+  if (n < 2 || n > 10) return null;
+  for (const rate of [0.18, 0.12, 0.05, 0.28]) {
+    const hits: number[] = [];
+    for (let mask = 1; mask < 1 << n; mask++) {
+      let sum = 0;
+      for (let i = 0; i < n; i++) if (mask & (1 << i)) sum += entries[i][1];
+      if (Math.abs(sum * rate - gst) <= Math.max(1, gst * 0.002)) hits.push(mask);
+    }
+    if (hits.length === 1) return entries.map((_, i) => i).filter((i) => hits[0] & (1 << i));
+    if (hits.length > 1) return null;
+  }
+  return null;
+}
+
 /* ---------- one company ---------- */
 
 async function companyStatement(
@@ -519,6 +561,9 @@ async function companyStatement(
   };
   /** a head that is not named or notable is one of the accounts under "all other expenses" */
   const fold = (head: string) => {
+    // the rent expense account is the office's rent in RBJV (the landlords' company); any other rent is other rent
+    if (head === "rent_acct") head = company.slug === "rbjv" ? "rent" : "other_rent";
+    if (head === "other_rent") return "other:rent";
     if (codes.has(head)) return head;
     const child = head.startsWith("head:") ? `other:${head.slice(5)}` : "";
     return child && codes.has(child) ? child : OTHER_REST;
@@ -557,7 +602,7 @@ async function companyStatement(
               sum(g.debit - g.credit)::float8 as amt
          from gl_entries g join accounts a on a.id = g.account_id
         where g.entity_id = $1 and g.txn_date <= $2 and g.txn_type in ('bill', 'vendor_credit')
-          and a.zoho_type not in ('accounts_payable', 'equity') and a.cf_category is distinct from 'cash'
+          and a.zoho_type not in ('accounts_payable', 'equity') and a.group_code is distinct from 'cash'
         group by 1, 2, 4, 5, 6, 7
        having sum(g.debit - g.credit) > 0`,
       [entityId, actualEnd],
@@ -565,6 +610,7 @@ async function companyStatement(
     const byPayee = new Map<string, Map<string, number>>();
     const byNumber = new Map<string, Map<string, number>>();
     const bills = new Map<string, { payee: string; number: string; date: string; mix: Map<string, number>; payable: number }>();
+    const gst = new Map<string, number>();
     for (const r of rows) {
       const t = classify("bill", { id: 0, name: r.name, zoho_type: r.zoho_type, group_code: r.group_code, cf_category: r.cf_category });
       let code: string | null = null;
@@ -574,6 +620,12 @@ async function companyStatement(
       // GST on a bill (input credit, reverse charge) follows what it was charged on. A customer's credit, paid back, is a refund.
       else if (t.kind === "pool") code = /input|reverse charge|rcm|gst/i.test(r.name) ? null : "other_payments";
       else if (t.kind === "customers") code = "customers:none";
+      // The GST charged on a bill is noted, to be put on the lines it was charged on.
+      if (!code && r.number && r.payee && /^input\s*(cgst|sgst|igst)/i.test(r.name)) {
+        const key = `${r.payee}|${r.number}`;
+        gst.set(key, (gst.get(key) ?? 0) + Number(r.amt));
+        continue;
+      }
       const line = code ? lines.find((l) => l.code === code) : undefined;
       if (!code || !line) continue;
       // By the bill itself (a payment carries the number of the bill it pays), and by payee, everything
@@ -594,6 +646,25 @@ async function companyStatement(
         const mix = byPayee.get(r.payee) ?? new Map<string, number>();
         mix.set(code, (mix.get(code) ?? 0) + Number(r.amt));
         byPayee.set(r.payee, mix);
+      }
+    }
+    // The GST of a bill goes to the line(s) it was charged on, so a bill of a taxed and an exempt line is not
+    // shared as if both had been taxed.
+    for (const [key, tax] of gst) {
+      const bill = bills.get(key);
+      if (!bill || tax < 0.5) continue;
+      const entries = [...bill.mix.entries()].filter(([c, a]) => a > 0.5 && lines.find((l) => l.code === c)?.sign === -1);
+      const chosen = entries.length === 1 ? [0] : gstLines(entries, tax);
+      if (!chosen) continue;
+      const base = chosen.reduce((sum, i) => sum + entries[i][1], 0);
+      for (const i of chosen) {
+        const [code, amount] = entries[i];
+        const add1 = (tax * amount) / base;
+        bill.mix.set(code, (bill.mix.get(code) ?? 0) + add1);
+        const byNo = byNumber.get(bill.number);
+        if (byNo) byNo.set(code, (byNo.get(code) ?? 0) + add1);
+        const byPy = byPayee.get(bill.payee);
+        if (byPy) byPy.set(code, (byPy.get(code) ?? 0) + add1);
       }
     }
     // What each bill came to payable: the payable accounts' credit, after any TDS held back.
@@ -634,7 +705,7 @@ async function companyStatement(
       `select lower(btrim(g.description)) as payee, g.txn_date::text as d, coalesce(g.txn_number, '') as num,
               sum(g.credit - g.debit)::float8 as paid
          from gl_entries g join accounts a on a.id = g.account_id
-        where g.entity_id = $1 and g.txn_date <= $2 and a.cf_category = 'cash' and g.txn_type = 'vendor_payment'
+        where g.entity_id = $1 and g.txn_date <= $2 and a.group_code = 'cash' and g.txn_type = 'vendor_payment'
           and coalesce(btrim(g.description), '') <> ''
         group by 1, 2, 3
        having sum(g.credit - g.debit) > 0
@@ -686,7 +757,10 @@ async function companyStatement(
       if (inYear) {
         const key = `${pay.payee}|${pay.d.slice(0, 7)}|${pay.num}`;
         const into = alloc.get(key) ?? new Map<string, number>();
-        for (const [code, v] of out) into.set(code, (into.get(code) ?? 0) + v);
+        for (const [code, v] of out) {
+          const to = rentTarget(code, pay.payee);
+          into.set(to, (into.get(to) ?? 0) + v);
+        }
         alloc.set(key, into);
         audit.push({ company: company.name, payee: pay.payee, date: pay.d, number: pay.num, paid: pay.paid, matches, unmatched });
       }
@@ -707,7 +781,7 @@ async function companyStatement(
      * bills - were for. With no bill to go by it is "other payments": spreading it over the year's bills
      * would put some of it on rent, and a recurring payment would no longer read as the same each month.
      */
-    const share = (m: string, amount: number, mix?: Map<string, number>) => {
+    const share = (m: string, amount: number, mix?: Map<string, number>, payee?: string | null) => {
       const use = mix && mix.size > 0 ? mix : undefined;
       const total = use ? [...use.values()].reduce((sum, v) => sum + v, 0) : 0;
       if (!use || total <= 0) {
@@ -717,7 +791,7 @@ async function companyStatement(
       for (const [code, w] of use) {
         const sign = lines.find((l) => l.code === code)?.sign ?? -1;
         // a receipt line (a customer's credit paid back) is reduced by the payment
-        add(values, code, m, (sign === -1 ? 1 : -1) * ((amount * w) / total));
+        add(values, rentTarget(code, payee), m, (sign === -1 ? 1 : -1) * ((amount * w) / total));
       }
     };
 
@@ -740,7 +814,7 @@ async function companyStatement(
           }
         } else {
           const mix = (leg.txnNumber ? mixes.byNumber.get(leg.txnNumber) : undefined) ?? (leg.payee ? mixes.byPayee.get(leg.payee) : undefined);
-          share(leg.m, -leg.cash, mix);
+          share(leg.m, -leg.cash, mix, leg.payee);
         }
         continue;
       }
@@ -753,7 +827,7 @@ async function companyStatement(
         const l = lines.find((x) => x.code === t.code)!;
         add(values, t.code, leg.m, l.sign * leg.cash);
       } else if (t.kind === "expense") {
-        add(values, fold(t.head), leg.m, -leg.cash);
+        add(values, rentTarget(fold(t.head), leg.payee), leg.m, -leg.cash);
       } else {
         // Paid against what is owed, with no payee to go by: other payments.
         add(values, "other_payments", leg.m, -leg.cash);
@@ -866,7 +940,7 @@ async function companyStatement(
            from gl_entries g where g.entity_id = $1 and g.txn_date < $2
        ) x
        join accounts a on a.id = x.account_id
-      where a.cf_category = 'cash'`,
+      where a.group_code = 'cash' and a.statement in ('bs', 'none')`,
     [entityId, fyStart],
   );
   const openingCash = Number(opening?.v ?? 0);
@@ -876,7 +950,7 @@ async function companyStatement(
     const posted = await queryOne<{ v: number }>(
       `select coalesce(sum(g.debit - g.credit), 0)::float8 as v
          from gl_entries g join accounts a on a.id = g.account_id
-        where g.entity_id = $1 and a.cf_category = 'cash' and g.txn_date between $2 and $3`,
+        where g.entity_id = $1 and a.group_code = 'cash' and g.txn_date between $2 and $3`,
       [entityId, fyStart, actualEnd],
     );
     const { totals } = computeTotals(layout, values, keys);
@@ -896,6 +970,7 @@ async function companyStatement(
     openingCash,
     reconciliation,
     editable: true,
+    balanceSheetCheck: null,
     billPayments,
   };
 }
@@ -903,6 +978,44 @@ async function companyStatement(
 /* ---------- the entity: a company, or the group as the sum of its companies ---------- */
 
 export async function buildCashStatement(opts: { entity: Entity; fyStartYear: number }): Promise<CashStatementResult> {
+  const result = await buildCashStatementUnchecked(opts);
+  // The Balance Sheet's own cash, worked out independently, at the same date: a statement that does not
+  // start from the same opening position, or counts a different set of accounts as cash, shows here.
+  if (result.reconciliation && result.writtenTo) {
+    try {
+      const bs = await buildBalanceSheet({ entity: opts.entity, fyStartYear: opts.fyStartYear, detail: false, asOf: result.writtenTo });
+      const last = bs.months[bs.months.length - 1]?.key;
+      const cash = bs.lines.find((l) => l.groupCode === "cash" && l.level === 0);
+      if (last && cash) {
+        const keys = result.months.map((m) => m.key);
+        const { totals } = computeTotals(result.layout, result.values, keys);
+        const closing = cashBalances(result.openingCash, totals.net_change, keys).closing;
+        const months = result.months
+          .filter((m) => !m.forecast && m.key in cash.values)
+          .map((m) => ({
+            key: m.key,
+            label: m.label,
+            statement: closing[m.key],
+            balanceSheet: Number(cash.values[m.key] ?? 0),
+            gap: closing[m.key] - Number(cash.values[m.key] ?? 0),
+          }))
+          .sort((a, b) => Number(Math.abs(b.gap) > 1) - Number(Math.abs(a.gap) > 1) || a.key.localeCompare(b.key));
+        const balanceSheet = Number(cash.values[last] ?? 0);
+        result.balanceSheetCheck = {
+          statement: result.reconciliation.statement,
+          balanceSheet,
+          gap: result.reconciliation.statement - balanceSheet,
+          months,
+        };
+      }
+    } catch {
+      // the check is a courtesy; the statement stands without it
+    }
+  }
+  return result;
+}
+
+async function buildCashStatementUnchecked(opts: { entity: Entity; fyStartYear: number }): Promise<CashStatementResult> {
   const { entity, fyStartYear: fy } = opts;
   const months = fyMonths(fy);
   const writtenTo = await ledgerWrittenTo(entity.memberIds, fy);
@@ -954,6 +1067,7 @@ export async function buildCashStatement(opts: { entity: Entity; fyStartYear: nu
         }
       : null,
     editable: false,
+    balanceSheetCheck: null,
     billPayments: parts.flatMap((p) => p.billPayments),
   };
 }

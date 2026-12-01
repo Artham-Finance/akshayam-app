@@ -54,12 +54,14 @@ export const NAMED_HEADS: ExpenseHead[] = [
   { code: "salaries", label: "Salaries and stipend (incl. incentives)" },
   { code: "professional", label: "Professional fees" },
   { code: "consultants", label: "External consultants" },
-  { code: "rent", label: "Rent" },
+  { code: "rent", label: "Office rent (Sethupathy and Sangeetha)", hint: "Only what is paid to the two landlords of the office" },
   { code: "electricity", label: "Electricity" },
   { code: "accounting", label: "Accounting fees" },
 ];
 
 export const OTHER_EXPENSES: ExpenseHead = { code: "other_expenses", label: "All other expenses" };
+/** Rent paid to anyone but the office's two landlords (a flat, equipment, a branch): not office rent. */
+export const OTHER_RENT: ExpenseHead = { code: "other:rent", label: "Other rent" };
 /** What is under "all other expenses" that no account is itemised for. */
 export const OTHER_REST = "other:rest";
 
@@ -122,7 +124,7 @@ export function buildLayout(opts: {
   ];
 
   const heads = [...NAMED_HEADS, ...opts.notableHeads];
-  const others: ExpenseHead[] = [...opts.otherHeads, { code: OTHER_REST, label: "Other (not itemised)" }];
+  const others: ExpenseHead[] = [OTHER_RENT, ...opts.otherHeads, { code: OTHER_REST, label: "Other (not itemised)" }];
   return [
     { kind: "heading", label: "Cash flows from operating activities" },
     { kind: "subheading", label: "Receipts" },

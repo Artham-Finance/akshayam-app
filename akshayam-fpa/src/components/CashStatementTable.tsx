@@ -40,7 +40,7 @@ export function CashStatementTable({
   const [edited, setEdited] = useState<Record<string, Set<string>>>(
     Object.fromEntries(Object.entries(initialEdited).map(([k, v]) => [k, new Set(v)])),
   );
-  const [open, setOpen] = useState<Record<string, boolean>>({ customers: true });
+  const [open, setOpen] = useState<Record<string, boolean>>({ customers: true, other_expenses: true });
   const [saving, setSaving] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 

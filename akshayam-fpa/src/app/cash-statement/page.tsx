@@ -73,6 +73,45 @@ export default async function CashStatementPage({
             </Notice>
           )}
 
+          {lastActual && Math.abs(statement.openingCash) < 1 && (
+            <Notice
+              tone="caution"
+              title="No opening cash was found"
+              action={
+                <a
+                  href="/upload"
+                  className="whitespace-nowrap rounded-md border border-caution/30 px-2.5 py-1.5 text-[12px] font-medium hover:bg-caution/10"
+                >
+                  Upload trial balance
+                </a>
+              }
+            >
+              The bank accounts have no balance at the start of the year, so every closing balance below is only the year&rsquo;s
+              cash movement and can read negative. Upload the previous year&rsquo;s closing trial balance, or check that the bank
+              accounts are in the cash group of the chart of accounts.
+            </Notice>
+          )}
+
+          {statement.balanceSheetCheck && statement.balanceSheetCheck.months.some((m) => Math.abs(m.gap) > 1) && (
+            <Notice tone="negative" title="The closing cash does not match the Balance Sheet">
+              <p>
+                The Balance Sheet&rsquo;s cash is the figure this statement must close on, month by month. It does not in:
+              </p>
+              <ul className="ml-4 mt-1 list-disc">
+                {statement.balanceSheetCheck.months
+                  .filter((m) => Math.abs(m.gap) > 1)
+                  .slice(0, 4)
+                  .map((m) => (
+                    <li key={m.key}>
+                      {m.label}: statement {m.statement < 0 ? "-" : ""}
+                      {money(Math.abs(m.statement))}, Balance Sheet {m.balanceSheet < 0 ? "-" : ""}
+                      {money(Math.abs(m.balanceSheet))} (difference {money(Math.abs(m.gap))})
+                    </li>
+                  ))}
+              </ul>
+            </Notice>
+          )}
+
           {entity.isGroup && (
             <Notice tone="info" title="The group is the sum of its companies">
               Key the forecast on RBJV and on Akshayam; the group adds them up. Money moving between the two companies sits on the
@@ -88,7 +127,7 @@ export default async function CashStatementPage({
                 customers is the bank’s total, shown by vertical as the Collections tab has it (fee receipts, month by month, the same figures), with the reimbursement recoveries and the balance (advances, receipts not yet allocated, timing) on their own lines (open the line).
               </li>
               <li>
-                Payments are by head of expense. A payment of an expense (rent, electricity) is that head. A payment to a vendor is applied to its bill: the bill that booked the expense (its own number, else the payee’s oldest bills still open) is found, and the payment is taken to that bill’s head of expense, in the amount the bank paid. What no bill can take is other payments. The Excel download lists every payment and the bills it was applied to (the Bill payments sheet). Payments to the partners (salary, drawings, variable pay) are found from the bills booked to the partners’ current accounts and shown on their own line under financing. The five largest other heads have a line each; the rest are in all other expenses.
+                Payments are by head of expense. A payment of an expense (electricity, say) is that head. Office rent is what is paid to the office’s two landlords (Sethupathy and Sangeetha); rent paid to anyone else is Other rent, under All other expenses. A payment to a vendor is applied to its bill: the bill that booked the expense (its own number, else the payee’s oldest bills still open) is found, and the payment is taken to that bill’s head of expense, in the amount the bank paid. What no bill can take is other payments. The Excel download lists every payment and the bills it was applied to (the Bill payments sheet). Payments to the partners (salary, drawings, variable pay) are found from the bills booked to the partners’ current accounts and shown on their own line under financing. The five largest other heads have a line each; the rest are in all other expenses.
               </li>
               <li>
                 <strong>Forecast</strong> months start from the budget: collections at 108% of the revised revenue budget, by
