@@ -188,6 +188,21 @@ export const UPLOAD_KINDS: Omit<UploadKindInfo, "lastUpload">[] = [
     companies: ["rbjv", "akshayam"],
   },
   {
+    kind: "vendor_heads",
+    title: "Vendor list — heads of expense",
+    zohoPath: "Not a Zoho report — the firm's own vendor sheet (Vendor Number, Contact Name, Expense Head, Exp head, cash flow head)",
+    blurb:
+      "Which head of expense a payment to each vendor goes to. The Cash Flow Statement's Payments section takes its heads " +
+      "from this list, and under each head shows the vendors paid, which can be expanded and collapsed. The \"Exp head\" " +
+      "column is the head the statement uses and \"cash flow head\" says whether it is operating, investing or financing " +
+      "(drawings, loans and asset purchases leave the operating section). A vendor listed as Credit card has no head of " +
+      "its own: a payment to the card is traced to the bills booked for it and takes their heads. A vendor not in the " +
+      "list falls back to the head of its bills. Replaces the whole list for the company on every upload.",
+    cadence: "When vendors change",
+    needsAsOf: false,
+    companies: ["rbjv", "akshayam"],
+  },
+  {
     kind: "reimbursement_bills",
     title: "Bills — item-wise (for RE / RI reconciliation)",
     zohoPath: "Purchases → Bills → Export (item-wise), or Settings → Import/Export → Export Data",

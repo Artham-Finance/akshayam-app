@@ -20,10 +20,12 @@ import {
   commitTdsCorrections,
   commitRevenueTransferEntries,
   commitTrialBalance,
+  commitVendorHeads,
   type CommitResult,
 } from "@/lib/ingest";
 import { parseBudgetWorkbook } from "@/lib/parse/budget";
 import { parseBadDebts } from "@/lib/parse/bad-debts";
+import { parseVendorHeads } from "@/lib/parse/vendor-heads";
 import { parseGeneralLedger } from "@/lib/parse/gl";
 import { parseHistoricalPl } from "@/lib/parse/historical-pl";
 import { parseOsbExpenses } from "@/lib/parse/osb-expenses";
@@ -45,7 +47,7 @@ export const maxDuration = 300;
 const KINDS = [
   "gl", "opening_tb", "invoices", "payments", "ar_aging", "credit_notes", "retainers",
   "budget", "tds_26as", "reimbursement_bills", "reimbursement_expense_txns", "osb_entries",
-  "osb_expenses", "tds_corrections", "historical_pl", "bad_debts",
+  "osb_expenses", "tds_corrections", "historical_pl", "bad_debts", "vendor_heads",
 ] as const;
 type Kind = (typeof KINDS)[number];
 
@@ -343,6 +345,22 @@ export async function POST(request: Request) {
         ];
         if (!parsed.detected.verticalColumn) {
           notes.push("The sheet has no Vertical column, so these belong to the company as a whole.");
+        }
+        break;
+      }
+      case "vendor_heads": {
+        const parsed = await parseVendorHeads(bytes);
+        result = await commitVendorHeads(entity.id, parsed, meta);
+        warnings = parsed.warnings;
+        detected = parsed.detected;
+        summary = { vendors: parsed.rows.length, heads: parsed.heads.length, creditCards: parsed.detected.creditCards };
+        notes = [
+          `Loaded ${parsed.rows.length} vendor(s) under ${parsed.heads.length} head(s) of expense. The Cash Flow Statement's payments now follow these heads, with each vendor under its head.`,
+        ];
+        if (parsed.detected.creditCards > 0) {
+          notes.push(
+            `${parsed.detected.creditCards} credit card(s) have no head of their own: a payment to a card is traced to the bills booked for it, and takes their heads.`,
+          );
         }
         break;
       }
