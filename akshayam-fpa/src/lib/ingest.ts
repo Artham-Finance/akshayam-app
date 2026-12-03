@@ -22,6 +22,7 @@ import type { OsbExpenseParseResult } from "@/lib/parse/osb-expenses";
 import type { TdsCorrectionParseResult, TdsCorrectionRow } from "@/lib/parse/tds-corrections";
 import type { HistoricalPlParseResult } from "@/lib/parse/historical-pl";
 import type { BadDebtParseResult } from "@/lib/parse/bad-debts";
+import type { VendorHeadParseResult } from "@/lib/parse/vendor-heads";
 
 /**
  * Committing a parsed file into the database.
@@ -1106,6 +1107,33 @@ export async function commitBadDebts(
       ]),
     );
 
+    return { uploadId, rowsInserted, newAccounts: [], newVerticals: [], needsReview: [] };
+  });
+}
+
+/**
+ * Load the vendor list. A file replaces the whole list of the company: a vendor taken out of the sheet
+ * stops having a head here too, and a head renamed in the sheet is renamed in the statement.
+ */
+export async function commitVendorHeads(
+  entityId: number,
+  parsed: VendorHeadParseResult,
+  meta: FileMeta,
+): Promise<CommitResult> {
+  return transaction(async (client) => {
+    const uploadId = await createUpload(
+      client, entityId, "vendor_heads", meta, null, null,
+      parsed.rows.length, { detected: parsed.detected, warnings: parsed.warnings },
+    );
+    await client.query("delete from vendor_heads where entity_id = $1 and upload_id <> $2", [entityId, uploadId]);
+    const rowsInserted = await bulkInsert(
+      client,
+      "vendor_heads",
+      ["entity_id", "upload_id", "vendor_number", "vendor_name", "vendor_key", "source_head", "head", "cash_flow", "credit_card", "sheet_row"],
+      parsed.rows.map((r) => [
+        entityId, uploadId, r.vendorNumber, r.vendorName, r.vendorKey, r.sourceHead, r.head, r.cashFlow, r.creditCard, r.sheetRow,
+      ]),
+    );
     return { uploadId, rowsInserted, newAccounts: [], newVerticals: [], needsReview: [] };
   });
 }

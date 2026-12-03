@@ -23,6 +23,15 @@ import {
   type ExpenseHead,
   type LineValues,
 } from "@/lib/cash-statement-calc";
+import {
+  aliasHeadCode,
+  headLineFor,
+  headLinesOf,
+  vendorKey,
+  type CashFlowKind,
+  type HeadLine,
+  type VendorHead,
+} from "@/lib/vendor-heads";
 
 /**
  * The cash statement, direct method: what came in and what went out, month by month.
@@ -82,6 +91,28 @@ export interface ReceiptDifference {
   difference: number;
 }
 
+/** A payment that is on the "Other payments" line, and why it is not on a head of expense. */
+export interface OtherPayment {
+  company: string;
+  date: string;
+  /** who the bank paid, where the ledger names them */
+  payee: string;
+  /** the kind of transaction in the ledger, e.g. vendor_payment, expense, transfer_fund */
+  txnType: string;
+  /** the account on the other side of the bank entry */
+  account: string;
+  amount: number;
+  reason: string;
+}
+
+/** A party paid under a line of the statement, month by month (a payment line holds what was paid, positive). */
+export interface PartyRow {
+  name: string;
+  /** the party is in the vendor list; null where the entry names no party (a petty cash voucher, an account) */
+  listed: boolean | null;
+  values: Record<string, number>;
+}
+
 export interface CashStatementResult {
   fyStartYear: number;
   months: CashStatementMonth[];
@@ -110,6 +141,12 @@ export interface CashStatementResult {
   } | null;
   /** the vendor payments of the actual months, each with the bills it was applied to */
   billPayments: BillPayment[];
+  /** what is on the Other payments line, item by item */
+  otherPayments: OtherPayment[];
+  /** the parties paid under each line (by line code), largest first - the actual months */
+  parties: Record<string, PartyRow[]>;
+  /** the company's vendor lists are in use: the heads are the lists' */
+  vendorList: boolean;
   /** the customer receipts of the actual months the bank ledger and the payments upload disagree on */
   receiptDifferences: ReceiptDifference[];
 }
@@ -182,7 +219,11 @@ export function classify(txnType: string, a: Account | null): Target {
   if (group === "finance_cost" || name.includes("bank charges") || name.includes("bank fees")) {
     return { kind: "line", code: "interest" };
   }
-  if (a?.cf_category === "investing" || type === "fixed_asset") return { kind: "line", code: "investing" };
+  if (a?.cf_category === "investing" || type === "fixed_asset") {
+    // a mutual fund (a current asset the chart marks investing, or the investments group) is not an asset purchased
+    const fund = group === "investments" || (type === "other_current_asset" && a?.cf_category === "investing");
+    return { kind: "line", code: fund ? "investments" : "investing" };
+  }
   if (type === "income" || type === "other_income" || group === "other_income") return { kind: "line", code: "other_receipts" };
   if (EXPENSE_GROUPS.includes(group) || group === "osb_expenses") return { kind: "expense", head: headOf(a!.name) };
   if (type === "expense" || type === "other_expense") return { kind: "expense", head: headOf(a!.name) };
@@ -195,6 +236,8 @@ export function classify(txnType: string, a: Account | null): Target {
 
 interface CashLeg {
   m: string;
+  /** the day of the posting */
+  d: string;
   txnType: string;
   account: Account | null;
   verticalId: number | null;
@@ -248,6 +291,7 @@ async function loadCashLegs(
      not account for (a leg posted to another company) stays on the cash side, unclassed. */
   const numbered = await query<{
     m: string;
+    d: string;
     txn_type: string;
     account_id: number | null;
     vertical_id: number | null;
@@ -304,7 +348,7 @@ async function loadCashLegs(
         where not b.whole
         group by b.txn_type, b.txn_number, b.txn_date, b.net, b.bank_v, b.bank_desc
      )
-     select to_char(txn_date, 'YYYY-MM') as m, txn_type, account_id, vertical_id, bank_desc, whole, txn_number,
+     select to_char(txn_date, 'YYYY-MM') as m, txn_date::text as d, txn_type, account_id, vertical_id, bank_desc, whole, txn_number,
             sum(cash)::float8 as cash
        from (
          select txn_type, txn_date, account_id, vertical_id, bank_desc, false as whole, null::text as txn_number, -amt as cash from other
@@ -313,12 +357,13 @@ async function loadCashLegs(
          union all
          select txn_type, txn_date, null::int, bank_v, bank_desc, true, txn_number::text, net from bank_x where whole
        ) x
-      group by 1, 2, 3, 4, 5, 6, 7`,
+      group by 1, 2, 3, 4, 5, 6, 7, 8`,
     [entityId, start, end],
   );
   for (const r of numbered) {
     legs.push({
       m: r.m,
+      d: r.d,
       txnType: r.txn_type,
       account: r.account_id ? (accounts.get(r.account_id) ?? null) : null,
       verticalId: r.vertical_id,
@@ -361,10 +406,10 @@ async function loadCashLegs(
     };
     for (const b of bankLegs) {
       if (b.payee && payees.has(b.payee)) {
-        legs.push({ m: b.d.slice(0, 7), txnType: b.txn_type, account: null, verticalId: null, cash: Number(b.net), partner: true });
+        legs.push({ m: b.d.slice(0, 7), d: b.d, txnType: b.txn_type, account: null, verticalId: null, cash: Number(b.net), partner: true });
       } else if (b.payee && b.txn_type.startsWith("vendor")) {
         // A payment to (or refund from) a vendor with no number: taken whole, by who it was.
-        legs.push({ m: b.d.slice(0, 7), txnType: b.txn_type, account: null, verticalId: null, cash: Number(b.net), payee: b.payee, whole: true });
+        legs.push({ m: b.d.slice(0, 7), d: b.d, txnType: b.txn_type, account: null, verticalId: null, cash: Number(b.net), payee: b.payee, whole: true });
       } else {
         pool(b.txn_type, b.d).bank.push(Number(b.net));
       }
@@ -377,6 +422,7 @@ async function loadCashLegs(
       const push = (leg: { account_id: number; vertical_id: number | null } | null, cash: number) =>
         legs.push({
           m,
+          d,
           txnType,
           account: leg ? (accounts.get(leg.account_id) ?? null) : null,
           verticalId: leg?.vertical_id ?? null,
@@ -406,6 +452,23 @@ async function loadCashLegs(
   }
   return legs;
 }
+
+/** The vendor list of a company: its vendors by the name the ledger writes a payee. */
+async function loadVendors(entityId: number): Promise<Map<string, VendorHead>> {
+  const rows = await query<{ vendor_name: string; vendor_key: string; head: string; cash_flow: string; credit_card: boolean }>(
+    "select vendor_name, vendor_key, head, cash_flow, credit_card from vendor_heads where entity_id = $1",
+    [entityId],
+  );
+  return new Map(
+    rows.map((r) => [
+      r.vendor_key,
+      { name: r.vendor_name, head: r.head, cashFlow: r.cash_flow as CashFlowKind, creditCard: r.credit_card },
+    ]),
+  );
+}
+
+/** A payee as the ledger writes it ("m/s dsc traders"), for showing: each word capitalised. */
+const prettyParty = (key: string) => key.replace(/\b([a-z])/g, (c) => c.toUpperCase());
 
 /* ---------- what the year has spent on each head ---------- */
 
@@ -470,7 +533,7 @@ async function verticalsWithReceipts(entityIds: number[], start: string, end: st
 }
 
 /** The lines the statement shows for these companies: the heads and the verticals worth a line. */
-async function hintsFor(companies: Entity[], fy: number, actualEnd: string | null): Promise<Hints> {
+async function hintsFor(companies: Entity[], fy: number, actualEnd: string | null, vendorLines: HeadLine[]): Promise<Hints> {
   const { start } = fyBounds(fy);
   const byHead = new Map<string, number>();
   for (const c of companies) {
@@ -520,12 +583,21 @@ async function hintsFor(companies: Entity[], fy: number, actualEnd: string | nul
   const verticals = [...found.entries()]
     .map(([code, label]) => ({ code, label: named.get(code) ?? label }))
     .sort((a, b) => order(a.code) - order(b.code) || a.label.localeCompare(b.label));
-  const notable = notableHeads(byHead);
-  const shown = new Set([...NAMED_HEADS.map((h) => h.code), ...notable.map((h) => h.code)]);
+  // With a vendor list its heads replace the notable ones; an account that belongs to none of them is one of the others.
+  const vendorOn = vendorLines.length > 0;
+  const notable = vendorOn ? [] : notableHeads(byHead);
+  // (the list has no Electricity of its own: an electricity account is its own line under all other expenses unless a head of the list takes it)
+  const shown = new Set([
+    ...NAMED_HEADS.filter((h) => !vendorOn || h.code !== "electricity").map((h) => h.code),
+    ...notable.map((h) => h.code),
+  ]);
   const others = [...byHead.entries()]
-    .filter(([code]) => code.startsWith("head:") && !shown.has(code))
+    .filter(([code]) => (code.startsWith("head:") || (vendorOn && code === "electricity")) && !shown.has(code))
+    .filter(([code]) => !(vendorOn && aliasHeadCode(code, vendorLines)))
     .sort((a, b) => b[1] - a[1])
-    .map(([code]) => ({ code: `other:${code.slice(5)}`, label: code.slice(5) }));
+    .map(([code]) =>
+      code === "electricity" ? { code: "other:Electricity", label: "Electricity" } : { code: `other:${code.slice(5)}`, label: code.slice(5) },
+    );
   return { notable, others, verticals };
 }
 
@@ -618,6 +690,8 @@ async function companyStatement(
   writtenTo: string | null,
   lastActualKey: string | null,
   layout: CashRow[],
+  vendors: Map<string, VendorHead>,
+  vendorLines: HeadLine[],
 ): Promise<CashStatementResult> {
   const entityId = company.id;
   const keys = months.map((m) => m.key);
@@ -638,9 +712,41 @@ async function companyStatement(
     // the rent expense account is the office's rent in RBJV (the landlords' company); any other rent is other rent
     if (head === "rent_acct") head = company.slug === "rbjv" ? "rent" : "other_rent";
     if (head === "other_rent") return "other:rent";
+    // an account that belongs to a head of the vendor list is that head
+    if (vendorLines.length > 0) {
+      const listed = aliasHeadCode(head, vendorLines);
+      if (listed && codes.has(listed)) return listed;
+    }
     if (codes.has(head)) return head;
-    const child = head.startsWith("head:") ? `other:${head.slice(5)}` : "";
+    const child = head.startsWith("head:") ? `other:${head.slice(5)}` : head === "electricity" ? "other:Electricity" : "";
     return child && codes.has(child) ? child : OTHER_REST;
+  };
+
+  /** The line of the statement a vendor's payments go to: its head in the list (a credit card has none). */
+  const vendorLine = (payee: string | null | undefined): { code: string; vendor: VendorHead } | null => {
+    if (!payee) return null;
+    const vendor = vendors.get(vendorKey(payee));
+    if (!vendor || vendor.creditCard) return null;
+    const line = headLineFor(vendor.head, vendor.cashFlow);
+    return line && codes.has(line.code) ? { code: line.code, vendor } : null;
+  };
+
+  /* The parties paid under each line, for the actual months: what lines up under a head when it is opened. */
+  const partyValues = new Map<string, Map<string, PartyRow>>();
+  const recordParty = (code: string, k: string, amount: number, payee: string | null | undefined, label: string) => {
+    if (Math.abs(amount) < 0.005) return;
+    const key = payee ? vendorKey(payee) : `~${label}`;
+    const byParty = partyValues.get(code) ?? new Map<string, PartyRow>();
+    const row =
+      byParty.get(key) ??
+      ({
+        name: payee ? (vendors.get(key) ? `${vendors.get(key)!.name}${vendors.get(key)!.creditCard ? " (credit card)" : ""}` : prettyParty(key)) : label,
+        listed: payee ? vendors.has(key) : null,
+        values: {},
+      } as PartyRow);
+    row.values[k] = (row.values[k] ?? 0) + amount;
+    byParty.set(key, row);
+    partyValues.set(code, byParty);
   };
 
   const [accounts, verticalRows, weights] = await Promise.all([
@@ -846,6 +952,7 @@ async function companyStatement(
   };
 
   let billPayments: BillPayment[] = [];
+  const otherPayments: OtherPayment[] = [];
 
   /* ----- actuals ----- */
   if (actualEnd) {
@@ -858,25 +965,69 @@ async function companyStatement(
      * bills - were for. With no bill to go by it is "other payments": spreading it over the year's bills
      * would put some of it on rent, and a recurring payment would no longer read as the same each month.
      */
+    // the party of the leg being classed, for the breakup under each line
+    let curPayee: string | null = null;
+    let curLabel = "(no payee named)";
+    const addp = (code: string, k: string, amount: number) => {
+      add(values, code, k, amount);
+      if (!code.startsWith("customers")) recordParty(code, k, amount, curPayee, code === "investments" ? curLabel.replace(" (no payee named)", "") : curLabel);
+    };
     const share = (m: string, amount: number, mix?: Map<string, number>, payee?: string | null) => {
       const use = mix && mix.size > 0 ? mix : undefined;
       const total = use ? [...use.values()].reduce((sum, v) => sum + v, 0) : 0;
       if (!use || total <= 0) {
-        add(values, "other_payments", m, amount);
+        addp("other_payments", m, amount);
         return;
       }
       for (const [code, w] of use) {
         const sign = lines.find((l) => l.code === code)?.sign ?? -1;
         // a receipt line (a customer's credit paid back) is reduced by the payment
-        add(values, rentTarget(code, payee), m, (sign === -1 ? 1 : -1) * ((amount * w) / total));
+        addp(rentTarget(code, payee), m, (sign === -1 ? 1 : -1) * ((amount * w) / total));
       }
+    };
+
+    const noteOther = (leg: CashLeg, amount: number, reason: string) => {
+      if (Math.abs(amount) < 0.5) return;
+      otherPayments.push({
+        company: company.name,
+        date: leg.d,
+        payee: leg.payee ?? "",
+        txnType: leg.txnType,
+        account: leg.account?.name ?? "(no account found for the other side)",
+        amount,
+        reason,
+      });
+    };
+
+    /** A posting the vendor list does not decide: a customer's receipt, or a line of its own (TDS, GST, interest, an asset...). */
+    const classifiedApart = (leg: CashLeg) => {
+      const t = classify(leg.txnType, leg.account);
+      return t.kind === "customers" || t.kind === "line";
     };
 
     for (const leg of legs) {
       if (!(leg.m in values.customers)) continue;
+      // a petty cash voucher is named by what it was for ("Petty_june-018-Sriram Sir Class"), not by who was paid: one party
+      const petty = /^(rbjv_)?petty[_s]/i.test(leg.payee ?? "");
+      curPayee = petty ? null : (leg.payee ?? null);
+      curLabel = petty ? "Petty cash payments" : leg.account?.name ? `${leg.account.name} (no payee named)` : "(no payee named)";
       // Paid to a partner (salary, drawings, variable pay): the partners' line, whatever it was booked against.
       if (leg.partner) {
-        add(values, "drawings", leg.m, -leg.cash);
+        addp("drawings", leg.m, -leg.cash);
+        continue;
+      }
+      // Cash moved to the office's petty cash is a transfer within the firm's own cash (the vendor list's
+      // "contra"): the transfer and the bill raised for it net out on one line.
+      if (codes.has("vh:contra") && !leg.whole && /petty\s*cash/i.test(leg.payee ?? "") && !classifiedApart(leg)) {
+        addp("vh:contra", leg.m, -leg.cash);
+        continue;
+      }
+      // A vendor in the vendor list: its payment goes to the vendor's head, whatever the bills show. (A credit
+      // card has no head of its own - it is followed through its bills below.) A refund from the vendor is
+      // taken off the same head.
+      const listed = leg.whole || !classifiedApart(leg) ? vendorLine(leg.payee) : null;
+      if (listed) {
+        addp(listed.code, leg.m, -leg.cash);
         continue;
       }
       // A payment to a vendor: by the bills it was applied to. A refund from a vendor (cash in) goes
@@ -887,11 +1038,13 @@ async function companyStatement(
           const total = [...done.values()].reduce((sum, v) => sum + v, 0);
           for (const [code, v] of done) {
             const sign = lines.find((l) => l.code === code)?.sign ?? -1;
-            add(values, code, leg.m, (sign === -1 ? 1 : -1) * ((-leg.cash * v) / total));
+            addp(code, leg.m, (sign === -1 ? 1 : -1) * ((-leg.cash * v) / total));
           }
+          noteOther(leg, -leg.cash * ((done.get("other_payments") ?? 0) / total), "Vendor payment: no bill found for the part of it paid on account, and the payee has no bills to go by");
         } else {
           const mix = (leg.txnNumber ? mixes.byNumber.get(leg.txnNumber) : undefined) ?? (leg.payee ? mixes.byPayee.get(leg.payee) : undefined);
           share(leg.m, -leg.cash, mix, leg.payee);
+          if (!mix || mix.size === 0) noteOther(leg, -leg.cash, "Vendor payment: the payee has no bill in the ledger to take it to");
         }
         continue;
       }
@@ -902,12 +1055,17 @@ async function companyStatement(
         add(values, codes.has(line) ? line : "customers:none", leg.m, leg.cash);
       } else if (t.kind === "line") {
         const l = lines.find((x) => x.code === t.code)!;
-        add(values, t.code, leg.m, l.sign * leg.cash);
+        addp(t.code, leg.m, l.sign * leg.cash);
+        if (t.code === "other_payments") {
+          const type = leg.account?.zoho_type ?? "";
+          noteOther(leg, -leg.cash, `Posted to an account that is not an expense (${type || "no type"}): a liability, loan, deposit or the like`);
+        }
       } else if (t.kind === "expense") {
-        add(values, rentTarget(fold(t.head), leg.payee), leg.m, -leg.cash);
+        addp(rentTarget(fold(t.head), leg.payee), leg.m, -leg.cash);
       } else {
         // Paid against what is owed, with no payee to go by: other payments.
-        add(values, "other_payments", leg.m, -leg.cash);
+        addp("other_payments", leg.m, -leg.cash);
+        noteOther(leg, -leg.cash, "Paid against what is owed (a vendor account or a prepaid), with no payee or bill on the entry");
       }
     }
 
@@ -1049,8 +1207,36 @@ async function companyStatement(
     editable: true,
     balanceSheetCheck: null,
     billPayments,
+    otherPayments,
+    parties: Object.fromEntries(
+      [...partyValues.entries()].map(([code, byParty]) => [code, sortParties([...byParty.values()])]),
+    ),
+    vendorList: vendors.size > 0,
     receiptDifferences: actualEnd ? await receiptDifferencesFor(entityId, company.name, fyStart, actualEnd) : [],
   };
+}
+
+const partyTotal = (p: PartyRow) => Object.values(p.values).reduce((s, v) => s + v, 0);
+/** Largest paid first. */
+const sortParties = (rows: PartyRow[]) => rows.sort((a, b) => Math.abs(partyTotal(b)) - Math.abs(partyTotal(a)) || a.name.localeCompare(b.name));
+
+/** The group's parties: the companies' added up, a party by its name. */
+function mergeParties(all: Record<string, PartyRow[]>[]): Record<string, PartyRow[]> {
+  const out = new Map<string, Map<string, PartyRow>>();
+  for (const parties of all) {
+    for (const [code, rows] of Object.entries(parties)) {
+      const byName = out.get(code) ?? new Map<string, PartyRow>();
+      for (const r of rows) {
+        const key = vendorKey(r.name);
+        const into = byName.get(key) ?? { name: r.name, listed: r.listed, values: {} };
+        into.listed = into.listed === null ? r.listed : r.listed === null ? into.listed : into.listed || r.listed;
+        for (const [k, v] of Object.entries(r.values)) into.values[k] = (into.values[k] ?? 0) + v;
+        byName.set(key, into);
+      }
+      out.set(code, byName);
+    }
+  }
+  return Object.fromEntries([...out.entries()].map(([code, byName]) => [code, sortParties([...byName.values()])]));
 }
 
 /* ---------- the entity: a company, or the group as the sum of its companies ---------- */
@@ -1103,15 +1289,22 @@ async function buildCashStatementUnchecked(opts: { entity: Entity; fyStartYear: 
   const all = await listAllEntities();
   const companies = entity.memberIds.map((id) => all.find((e) => e.id === id)!).filter(Boolean);
 
+  // The vendor lists of the companies: their heads are the statement's heads of expense.
+  const vendorsOf = new Map(await Promise.all(companies.map(async (c) => [c.id, await loadVendors(c.id)] as const)));
+  const vendorLines = headLinesOf([...vendorsOf.values()].flatMap((m) => [...m.values()]));
+
   // One layout for everyone, so the group can add its companies line by line.
-  const hints = await hintsFor(companies, fy, actualEnd);
+  const hints = await hintsFor(companies, fy, actualEnd, vendorLines);
   const layout = buildLayout({
     notableHeads: hints.notable,
     otherHeads: hints.others,
+    vendorHeads: vendorLines,
     verticals: [...hints.verticals, { code: "none", label: "Not attributed to a vertical" }],
   });
 
-  const parts = await Promise.all(companies.map((c) => companyStatement(c, fy, months, writtenTo, lastActualKey, layout)));
+  const parts = await Promise.all(
+    companies.map((c) => companyStatement(c, fy, months, writtenTo, lastActualKey, layout, vendorsOf.get(c.id)!, vendorLines)),
+  );
   if (parts.length === 1 && !entity.isGroup) return parts[0];
 
   const keys = months.map((m) => m.key);
@@ -1147,6 +1340,9 @@ async function buildCashStatementUnchecked(opts: { entity: Entity; fyStartYear: 
     editable: false,
     balanceSheetCheck: null,
     billPayments: parts.flatMap((p) => p.billPayments),
+    otherPayments: parts.flatMap((p) => p.otherPayments),
+    parties: mergeParties(parts.map((p) => p.parties)),
+    vendorList: parts.some((p) => p.vendorList),
     receiptDifferences: parts.flatMap((p) => p.receiptDifferences),
   };
 }

@@ -11,6 +11,8 @@
  * lines (receipts from customers, by vertical); its figure is then the sum of them.
  */
 
+import type { HeadLine } from "@/lib/vendor-heads";
+
 export type Section = "receipts" | "payments" | "statutory" | "investing" | "financing";
 
 export type CashTotalCode =
@@ -77,6 +79,7 @@ export const STATIC_LINE_CODES = [
   "advance_tax",
   "prof_tax",
   "pf_esi",
+  "investments",
   "investing",
   "drawings",
   "intercompany",
@@ -95,6 +98,8 @@ export function buildLayout(opts: {
   verticals: { code: string; label: string }[];
   /** the accounts that make up "all other expenses", largest first (codes "other:<account>") */
   otherHeads: ExpenseHead[];
+  /** the heads of the vendor list: with one, they are the statement's heads of expense in place of the named ones and the notable ones */
+  vendorHeads?: HeadLine[];
 }): CashRow[] {
   const line = (
     code: string,
@@ -123,7 +128,26 @@ export function buildLayout(opts: {
     line("other_receipts", "Other receipts", 1, "receipts", { hint: "Forecast: the other income budget" }),
   ];
 
-  const heads = [...NAMED_HEADS, ...opts.notableHeads];
+  // With a vendor list the heads are its heads. The five the statement always had stay (a company whose list
+  // has no salaries still pays some); each of the list's other heads of the payments section is a line of its own.
+  const vendorOn = !!opts.vendorHeads && opts.vendorHeads.length > 0;
+  const staticCodes = new Set(["reimbursements", "investments", "investing", "drawings", "intercompany"]);
+  const fromList = (opts.vendorHeads ?? []).filter((h) => !staticCodes.has(h.code));
+  const heads: ExpenseHead[] = vendorOn
+    ? [
+        ...["salaries", "professional", "consultants", "rent", "accounting"].map((code) => {
+          const listed = fromList.find((h) => h.code === code);
+          const named = NAMED_HEADS.find((h) => h.code === code)!;
+          return { code, label: listed?.label ?? named.label };
+        }),
+        ...fromList
+          .filter((h) => h.section === "payments" && !NAMED_HEADS.some((n) => n.code === h.code))
+          .sort((a, b) => a.label.localeCompare(b.label))
+          .map((h) => ({ code: h.code, label: h.label })),
+      ]
+    : [...NAMED_HEADS, ...opts.notableHeads];
+  const listedFinancing = fromList.filter((h) => h.section === "financing").sort((a, b) => a.label.localeCompare(b.label));
+  const listedInvesting = fromList.filter((h) => h.section === "investing").sort((a, b) => a.label.localeCompare(b.label));
   const others: ExpenseHead[] = [OTHER_RENT, ...opts.otherHeads, { code: OTHER_REST, label: "Other (not itemised)" }];
   return [
     { kind: "heading", label: "Cash flows from operating activities" },
@@ -156,12 +180,19 @@ export function buildLayout(opts: {
     { kind: "total", code: "total_statutory", label: "Total statutory payments" },
     { kind: "total", code: "cfo", label: "Net cash from operating activities", strong: true },
     { kind: "heading", label: "Cash flows from investing activities" },
-    line("investing", "Investments and fixed assets purchased", -1, "investing"),
+    line("investments", "Investments in mutual funds (net of redemptions)", -1, "investing", {
+      hint: "Money put into mutual funds, less what was redeemed; a fund account is a current asset marked investing in the chart of accounts",
+    }),
+    line("investing", "Assets purchased", -1, "investing", {
+      hint: "Fixed assets (laptops, furniture, vehicles) and other capital items such as pre-operative expenses",
+    }),
+    ...listedInvesting.map((h) => line(h.code, h.label, -1, "investing")),
     { kind: "total", code: "cfi", label: "Net cash from investing activities", strong: true },
     { kind: "heading", label: "Cash flows from financing activities" },
     line("drawings", "Payments to partners (drawings, salary, variable pay; net of capital)", -1, "financing", {
       hint: "Actual: payments to the partners, found from the bills booked to their current accounts. Forecast: the partners' drawings budget",
     }),
+    ...listedFinancing.map((h) => line(h.code, h.label, -1, "financing")),
     line("intercompany", "Inter-company and other financing (net inflow)", 1, "financing"),
     { kind: "total", code: "cff", label: "Net cash from financing activities", strong: true },
     { kind: "total", code: "net_change", label: "Net change in cash", strong: true },

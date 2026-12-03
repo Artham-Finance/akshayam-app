@@ -102,6 +102,38 @@ export async function GET(request: Request) {
       });
     }
 
+    // Under each head, the parties paid: what opens under a line on the page.
+    const partyRows: (string | number | null)[][] = [];
+    for (const row of s.layout) {
+      if (row.kind !== "line" || row.hasChildren) continue;
+      const parties = s.parties[row.code] ?? [];
+      for (const p of parties) {
+        const cells = actualKeys.map((k) => p.values[k] ?? 0);
+        if (cells.every((v) => Math.abs(v) < 0.5)) continue;
+        partyRows.push([row.label, p.name, p.listed === null ? "" : p.listed ? "Yes" : "No", ...cells, cells.reduce((a, b) => a + b, 0)]);
+      }
+    }
+    if (partyRows.length > 0) {
+      addSheet(workbook, {
+        name: "Payments by party",
+        title: "Payments by head of expense and the parties paid",
+        context: [
+          entity.name,
+          fyLabel(fy),
+          "Each head of the statement and the parties its payments went to, in the actual months; “In vendor list” says whether the party is in the uploaded vendor list",
+        ],
+        columns: [
+          { header: "Head", type: "text", strong: true },
+          { header: "Party", type: "text", strong: true },
+          { header: "In vendor list", type: "text" },
+          ...actualKeys.map((k) => ({ header: s.months.find((m) => m.key === k)!.label, type: "money" as const })),
+          { header: "Actual\nto date", type: "money", strong: true },
+        ],
+        rows: partyRows,
+        freezeColumns: 2,
+      });
+    }
+
     // Each vendor payment of the actual months and the bills it was applied to, to check a head of expense.
     const paymentRows: (string | number | null)[][] = [];
     for (const b of s.billPayments) {
@@ -129,6 +161,30 @@ export async function GET(request: Request) {
         { header: "Head of expense", type: "text" },
       ],
       rows: paymentRows,
+      totals: true,
+    });
+    // What is on the Other payments line, item by item: the payments no head of expense could be found for.
+    addSheet(workbook, {
+      name: "Other payments",
+      title: "Payments on the Other payments line",
+      context: [
+        entity.name,
+        fyLabel(fy),
+        "Each is a payment from the bank with no head of expense to take it to: the payee has no bill in the ledger (a loan instalment, an advance, a deposit), or it was posted against a liability or a transfer",
+      ],
+      columns: [
+        { header: "Company", type: "text" },
+        { header: "Date", type: "date" },
+        { header: "Payee or narration", type: "text", strong: true },
+        { header: "Ledger entry type", type: "text" },
+        { header: "Account on the other side", type: "text" },
+        { header: "Paid", type: "money", strong: true },
+        { header: "Why it has no head", type: "text" },
+      ],
+      rows: s.otherPayments
+        .slice()
+        .sort((x, y) => x.date.localeCompare(y.date) || Math.abs(y.amount) - Math.abs(x.amount))
+        .map((o) => [o.company, o.date, o.payee || null, o.txnType, o.account, o.amount, o.reason]),
       totals: true,
     });
     // The customer receipts the bank ledger and the payments upload disagree on: the "Advances and other receipts" line.

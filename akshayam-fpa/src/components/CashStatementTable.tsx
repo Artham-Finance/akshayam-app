@@ -1,9 +1,19 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import clsx from "clsx";
 import { moneySigned } from "@/lib/format";
 import { cashBalances, computeTotals, type CashRow, type LineValues } from "@/lib/cash-statement-calc";
+
+/** A party paid under a line, month by month. */
+export interface PartyLine {
+  name: string;
+  listed: boolean | null;
+  values: Record<string, number>;
+}
+
+/** Parties shown under a line before "Show all". */
+const PARTIES_SHOWN = 12;
 
 interface Month {
   key: string;
@@ -29,6 +39,7 @@ export function CashStatementTable({
   edited: initialEdited,
   openingCash,
   editable,
+  parties,
 }: {
   mode: "actual" | "forecast";
   fy: number;
@@ -40,6 +51,8 @@ export function CashStatementTable({
   /** the cash the first month shown opens on */
   openingCash: number;
   editable: boolean;
+  /** the parties paid under each line (actual months): a line that has them opens on them */
+  parties?: Record<string, PartyLine[]>;
 }) {
   // The forecast table has the forecast months alone; the actual table keeps all twelve, and a
   // month not yet posted is left empty in it.
@@ -51,6 +64,8 @@ export function CashStatementTable({
     Object.fromEntries(Object.entries(initialEdited).map(([k, v]) => [k, new Set(v)])),
   );
   const [open, setOpen] = useState<Record<string, boolean>>({ customers: true, other_expenses: true });
+  // the lines whose list of parties is shown in full (a long list is cut at twelve)
+  const [allParties, setAllParties] = useState<Record<string, boolean>>({});
   const [saving, setSaving] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -59,6 +74,9 @@ export function CashStatementTable({
   const { resolved, totals } = useMemo(() => computeTotals(layout, values, keys), [layout, values, keys]);
   const balances = useMemo(() => cashBalances(openingCash, totals.net_change, keys), [openingCash, totals, keys]);
 
+  /** the parties paid under a line in the months shown, largest first */
+  const partiesOf = (code: string) =>
+    forecastMode || !parties ? [] : (parties[code] ?? []).filter((p) => keys.some((k) => Math.abs(p.values[k] ?? 0) >= 0.5));
   const total = (series: Record<string, number>) => keys.reduce((s, k) => s + (series[k] ?? 0), 0);
   const fmt = (n: number) => (Math.abs(n) < 0.5 ? "-" : moneySigned(n));
 
@@ -174,8 +192,11 @@ export function CashStatementTable({
               if (row.parent && !open[row.parent]) return null;
               const series = resolved[row.code];
               const isChild = !!row.parent;
+              const partyRows = row.hasChildren ? [] : partiesOf(row.code);
+              const partyKey = `p:${row.code}`;
               return (
-                <tr key={i} className={clsx(row.hasChildren && "font-medium")}>
+                <Fragment key={i}>
+                <tr className={clsx(row.hasChildren && "font-medium")}>
                   <td
                     className={clsx(
                       "sticky left-0 z-10 border-b border-line bg-surface px-2 py-1.5 text-left text-[12.5px] text-ink",
@@ -192,8 +213,21 @@ export function CashStatementTable({
                       >
                         {open[row.code] ? "▾" : "▸"}
                       </button>
+                    ) : partyRows.length > 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => setOpen((o) => ({ ...o, [partyKey]: !o[partyKey] }))}
+                        className="mr-1.5 inline-block w-3 text-[10px] text-ink-faint"
+                        aria-label={open[partyKey] ? "Hide the parties" : "Show the parties paid"}
+                        aria-expanded={!!open[partyKey]}
+                      >
+                        {open[partyKey] ? "▾" : "▸"}
+                      </button>
                     ) : null}
                     {row.label}
+                    {partyRows.length > 0 && (
+                      <span className="ml-1.5 text-[10.5px] font-normal text-ink-faint">{partyRows.length} {partyRows.length === 1 ? "party" : "parties"}</span>
+                    )}
                   </td>
                   {months.map((m) => {
                     const isEdited = !!edited[row.code]?.has(m.key);
@@ -226,6 +260,33 @@ export function CashStatementTable({
                   })}
                   <td className={clsx(cellBase, "border-l border-line-strong", forecastMode && "bg-navy-tint/40", isChild && "text-ink-muted")}>{fmt(total(series))}</td>
                 </tr>
+                {open[partyKey] &&
+                  partyRows.slice(0, allParties[row.code] ? partyRows.length : PARTIES_SHOWN).map((p) => (
+                    <tr key={p.name} data-party-row>
+                      <td className="sticky left-0 z-10 border-b border-line bg-surface px-2 py-1 pl-9 text-left text-[12px] text-ink-muted" title={p.listed === false ? "Not in the vendor list" : undefined}>
+                        {p.name}
+                        {p.listed === false && <span className="ml-1 text-[10px] text-ink-faint">· not in the vendor list</span>}
+                      </td>
+                      {months.map((m) => (
+                        <td key={m.key} className="border-b border-line px-2 py-1 text-right text-[12px] num whitespace-nowrap text-ink-muted">
+                          {live(m) ? fmt(p.values[m.key] ?? 0) : "-"}
+                        </td>
+                      ))}
+                      <td className="border-b border-l border-line border-l-line-strong px-2 py-1 text-right text-[12px] num whitespace-nowrap text-ink-muted">
+                        {fmt(keys.reduce((s, k) => s + (p.values[k] ?? 0), 0))}
+                      </td>
+                    </tr>
+                  ))}
+                {open[partyKey] && partyRows.length > PARTIES_SHOWN && (
+                  <tr>
+                    <td colSpan={colSpan} className="border-b border-line bg-surface px-2 py-1 pl-9 text-left text-[11.5px]">
+                      <button type="button" className="text-navy underline-offset-2 hover:underline" onClick={() => setAllParties((a) => ({ ...a, [row.code]: !a[row.code] }))}>
+                        {allParties[row.code] ? "Show fewer" : `Show all ${partyRows.length}`}
+                      </button>
+                    </td>
+                  </tr>
+                )}
+                </Fragment>
               );
             })}
             <BalanceRow
