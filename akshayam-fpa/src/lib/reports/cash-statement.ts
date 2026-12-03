@@ -27,6 +27,7 @@ import {
   aliasHeadCode,
   headLineFor,
   headLinesOf,
+  isCustomerRefundHead,
   vendorKey,
   type CashFlowKind,
   type HeadLine,
@@ -1025,9 +1026,18 @@ async function companyStatement(
       // A vendor in the vendor list: its payment goes to the vendor's head, whatever the bills show. (A credit
       // card has no head of its own - it is followed through its bills below.) A refund from the vendor is
       // taken off the same head.
+      // Money given back to a customer (the list's "Excess credit refund") is a negative receipt: it is taken
+      // off the receipts from customers, as it was before the vendor list.
+      const refundOf = leg.payee ? vendors.get(vendorKey(leg.payee)) : undefined;
+      if (refundOf && !refundOf.creditCard && isCustomerRefundHead(refundOf.head) && (leg.whole || !classifiedApart(leg))) {
+        add(values, "customers:none", leg.m, leg.cash);
+        continue;
+      }
       const listed = leg.whole || !classifiedApart(leg) ? vendorLine(leg.payee) : null;
       if (listed) {
-        addp(listed.code, leg.m, -leg.cash);
+        // a line that counts money in (inter-company) takes the cash as it is; a payment line takes it as an amount paid
+        const sign = lines.find((l) => l.code === listed.code)?.sign ?? -1;
+        addp(listed.code, leg.m, sign === -1 ? -leg.cash : leg.cash);
         continue;
       }
       // A payment to a vendor: by the bills it was applied to. A refund from a vendor (cash in) goes
