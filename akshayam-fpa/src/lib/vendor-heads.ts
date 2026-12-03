@@ -57,10 +57,18 @@ export function cashFlowKind(text: string | null | undefined, head: string): Cas
 }
 
 /** The line of the statement a head of the vendor list is. Null for a credit card: it has none. */
+/**
+ * A head that is money given back to a customer (an excess credit refund): not an expense but a negative
+ * receipt, so it is taken off the receipts from customers, not shown as a payment.
+ */
+export function isCustomerRefundHead(head: string): boolean {
+  return /^excess credit refunds?\b/.test(headKey(head));
+}
+
 export function headLineFor(head: string, cashFlow: CashFlowKind): HeadLine | null {
   const label = head.replace(/\s+/g, " ").trim();
   const k = headKey(label);
-  if (!k || k === "credit card") return null;
+  if (!k || k === "credit card" || isCustomerRefundHead(label)) return null;
   if (/^salaries\b/.test(k)) return { code: "salaries", label, section: "payments", sign: -1 };
   if (/^professional fees?$/.test(k)) return { code: "professional", label, section: "payments", sign: -1 };
   if (/^external consultants?$/.test(k)) return { code: "consultants", label, section: "payments", sign: -1 };
