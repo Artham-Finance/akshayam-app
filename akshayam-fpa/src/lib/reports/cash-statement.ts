@@ -202,7 +202,7 @@ export function classify(txnType: string, a: Account | null): Target {
 
   // A customer's payment is a receipt whatever it settles: invoices, an advance, the TDS they deducted.
   if (tx.startsWith("customer_payment") || tx === "customer_refund") return { kind: "customers", vertical: null };
-  if (name.includes("inter concern") || name.includes("inter-concern") || name.includes("intercompany")) {
+  if (/inter[\s-]*(concern|company)/.test(name)) {
     return { kind: "line", code: "intercompany" };
   }
   if (name.startsWith("unadjusted credit") || name === "unearned revenue" || type === "accounts_receivable") {
@@ -1006,6 +1006,29 @@ async function companyStatement(
       return t.kind === "customers" || t.kind === "line";
     };
 
+    /** refunds to customers, by month and vertical, to be taken off that vertical's collection */
+    const refundsByVertical = new Map<string, Map<string, number>>();
+    /** the vertical most of a customer's receipts were allocated to, by the customer's name */
+    let verticalOfCustomer: Map<string, string> | null = null;
+    const customerVertical = async (name: string): Promise<string | undefined> => {
+      if (!verticalOfCustomer) {
+        const rows = await query<{ name: string; vertical_id: number; amt: number }>(
+          `select lower(btrim(p.customer_name)) as name, a.vertical_id, sum(a.amount_base)::float8 as amt
+             from payment_allocations a join payments p on p.id = a.payment_id
+            where a.entity_id = $1 and a.vertical_id is not null and not a.is_reimbursement
+            group by 1, 2 order by 3 asc`,
+          [entityId],
+        );
+        // ascending, so the largest allocation of a customer is the one left in the map
+        verticalOfCustomer = new Map();
+        for (const r of rows) {
+          const code = verticalCode.get(r.vertical_id);
+          if (code) verticalOfCustomer.set(vendorKey(r.name), code);
+        }
+      }
+      return verticalOfCustomer.get(vendorKey(name));
+    };
+
     for (const leg of legs) {
       if (!(leg.m in values.customers)) continue;
       // a petty cash voucher is named by what it was for ("Petty_june-018-Sriram Sir Class"), not by who was paid: one party
@@ -1031,6 +1054,15 @@ async function companyStatement(
       const refundOf = leg.payee ? vendors.get(vendorKey(leg.payee)) : undefined;
       if (refundOf && !refundOf.creditCard && isCustomerRefundHead(refundOf.head) && (leg.whole || !classifiedApart(leg))) {
         add(values, "customers:none", leg.m, leg.cash);
+        // ...and netted against the collection of the vertical the customer is of: the one on the entry,
+        // else the one the customer's own receipts were allocated to most.
+        const entryCode = leg.verticalId ? verticalCode.get(leg.verticalId) : undefined;
+        const code = entryCode ?? (leg.payee ? await customerVertical(leg.payee) : undefined);
+        if (code && verticalCodes.has(code)) {
+          const byMonth = refundsByVertical.get(leg.m) ?? new Map<string, number>();
+          byMonth.set(code, (byMonth.get(code) ?? 0) + leg.cash);
+          refundsByVertical.set(leg.m, byMonth);
+        }
         continue;
       }
       const listed = leg.whole || !classifiedApart(leg) ? vendorLine(leg.payee) : null;
@@ -1108,6 +1140,10 @@ async function companyStatement(
       for (const f of fee.filter((x) => x.month === k)) {
         const code = f.code && verticalCodes.has(f.code) ? `customers:${f.code}` : "customers:none";
         values[feeCodes.includes(code) ? code : "customers:none"][k] += f.actual;
+      }
+      // A refund to a customer is taken off the collection of its vertical.
+      for (const [code, amount] of refundsByVertical.get(k) ?? []) {
+        if (feeCodes.includes(`customers:${code}`)) values[`customers:${code}`][k] += amount;
       }
       values["customers:ri"][k] = ri.find((x) => x.m === k)?.v ?? 0;
       const shown = feeCodes.reduce((sum, c) => sum + values[c][k], 0) + values["customers:ri"][k];
