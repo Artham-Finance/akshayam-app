@@ -79,6 +79,34 @@ export interface BillPayment {
   unmatched: number;
 }
 
+/** A payment of the payments upload that Collections does not count in full (an advance, unused credit, a part with no invoice). */
+export interface UncountedReceipt {
+  company: string;
+  month: string;
+  date: string;
+  number: string;
+  customer: string;
+  /** what the payments upload has for it */
+  upload: number;
+  /** the part Collections counts as fee */
+  fee: number;
+  /** the part counted as a reimbursement recovery */
+  reimbursement: number;
+  /** upload less fee less reimbursement: what is left out of Collections */
+  left: number;
+}
+
+/** A refund paid back to a customer, and the vertical it was netted against (null: none found, it stays on the balancing line). */
+export interface CustomerRefund {
+  company: string;
+  month: string;
+  date: string;
+  customer: string;
+  /** negative: money out */
+  amount: number;
+  vertical: string | null;
+}
+
 /** A customer receipt the bank ledger and the payments upload do not agree on: what makes the balancing line. */
 export interface ReceiptDifference {
   company: string;
@@ -150,6 +178,9 @@ export interface CashStatementResult {
   vendorList: boolean;
   /** the customer receipts of the actual months the bank ledger and the payments upload disagree on */
   receiptDifferences: ReceiptDifference[];
+  /** payments of the upload Collections does not count in full, and the refunds to customers: the parts of the balancing line */
+  uncountedReceipts: UncountedReceipt[];
+  customerRefunds: CustomerRefund[];
 }
 
 /* ---------- classing a posting ---------- */
@@ -682,6 +713,41 @@ async function receiptDifferencesFor(entityId: number, company: string, start: s
   return out.sort((a, b) => a.date.localeCompare(b.date) || Math.abs(b.difference) - Math.abs(a.difference));
 }
 
+/**
+ * The payments of the upload that Collections does not count in full: what the upload has for a payment, less
+ * the part allocated to fees and to reimbursement recoveries. Each is part of the balancing line.
+ */
+async function uncountedReceiptsFor(entityId: number, company: string, start: string, end: string): Promise<UncountedReceipt[]> {
+  const rows = await query<{ m: string; d: string; n: string; c: string; upload: number; fee: number; ri: number }>(
+    `select to_char(p.payment_date, 'YYYY-MM') as m, p.payment_date::text as d, coalesce(p.payment_number, '') as n,
+            btrim(p.customer_name) as c, sum(p.amount_base)::float8 as upload,
+            coalesce(sum(al.fee), 0)::float8 as fee, coalesce(sum(al.ri), 0)::float8 as ri
+       from payments p
+       left join (
+         select payment_id,
+                sum(case when is_reimbursement then 0 else amount_base end) as fee,
+                sum(case when is_reimbursement then amount_base else 0 end) as ri
+           from payment_allocations where entity_id = $1 group by payment_id
+       ) al on al.payment_id = p.id
+      where p.entity_id = $1 and p.payment_date between $2 and $3
+      group by 1, 2, 3, 4
+     having abs(sum(p.amount_base) - coalesce(sum(al.fee), 0) - coalesce(sum(al.ri), 0)) > 0.5
+      order by 2, 5 desc`,
+    [entityId, start, end],
+  );
+  return rows.map((r) => ({
+    company,
+    month: r.m,
+    date: r.d,
+    number: r.n,
+    customer: r.c,
+    upload: Number(r.upload),
+    fee: Number(r.fee),
+    reimbursement: Number(r.ri),
+    left: Number(r.upload) - Number(r.fee) - Number(r.ri),
+  }));
+}
+
 /* ---------- one company ---------- */
 
 async function companyStatement(
@@ -954,6 +1020,7 @@ async function companyStatement(
 
   let billPayments: BillPayment[] = [];
   const otherPayments: OtherPayment[] = [];
+  const customerRefunds: CustomerRefund[] = [];
 
   /* ----- actuals ----- */
   if (actualEnd) {
@@ -1058,6 +1125,14 @@ async function companyStatement(
         // else the one the customer's own receipts were allocated to most.
         const entryCode = leg.verticalId ? verticalCode.get(leg.verticalId) : undefined;
         const code = entryCode ?? (leg.payee ? await customerVertical(leg.payee) : undefined);
+        customerRefunds.push({
+          company: company.name,
+          month: leg.m,
+          date: leg.d,
+          customer: leg.payee ? (vendors.get(vendorKey(leg.payee))?.name ?? prettyParty(vendorKey(leg.payee))) : "(no payee named)",
+          amount: leg.cash,
+          vertical: code && verticalCodes.has(code) ? (lines.find((l) => l.code === `customers:${code}`)?.label ?? code) : null,
+        });
         if (code && verticalCodes.has(code)) {
           const byMonth = refundsByVertical.get(leg.m) ?? new Map<string, number>();
           byMonth.set(code, (byMonth.get(code) ?? 0) + leg.cash);
@@ -1259,6 +1334,8 @@ async function companyStatement(
     ),
     vendorList: vendors.size > 0,
     receiptDifferences: actualEnd ? await receiptDifferencesFor(entityId, company.name, fyStart, actualEnd) : [],
+    uncountedReceipts: actualEnd ? await uncountedReceiptsFor(entityId, company.name, fyStart, actualEnd) : [],
+    customerRefunds,
   };
 }
 
@@ -1390,5 +1467,7 @@ async function buildCashStatementUnchecked(opts: { entity: Entity; fyStartYear: 
     parties: mergeParties(parts.map((p) => p.parties)),
     vendorList: parts.some((p) => p.vendorList),
     receiptDifferences: parts.flatMap((p) => p.receiptDifferences),
+    uncountedReceipts: parts.flatMap((p) => p.uncountedReceipts),
+    customerRefunds: parts.flatMap((p) => p.customerRefunds),
   };
 }
