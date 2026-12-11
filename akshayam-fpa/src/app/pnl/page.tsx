@@ -1,4 +1,7 @@
+import Link from "next/link";
+import clsx from "clsx";
 import { CommonSize } from "@/components/BvaTable";
+import { LedgerReviewPanel } from "@/components/LedgerReviewPanel";
 import { DataTable, type Column } from "@/components/DataTable";
 import { PeriodControls } from "@/components/PeriodControls";
 import { QuarterTabs } from "@/components/QuarterTabs";
@@ -29,6 +32,7 @@ import {
   ledgerWrittenTo,
 } from "@/lib/reporting-period";
 import { buildBudgetVsActualPnl } from "@/lib/reports/budget-pnl";
+import { buildLedgerReview } from "@/lib/reports/ledger-review";
 import { buildRevenueTransferCard } from "@/lib/reports/revenue-transfer-card";
 import { buildAccountEntries, type StatementEntry } from "@/lib/reports/statement-drill";
 import {
@@ -50,6 +54,32 @@ const REVENUE_TRANSFER_COLUMNS: Column[] = [
   { header: "Salesperson" },
   { header: "Amount", numeric: true },
 ];
+
+/** The two tabs of the page: the statement, and the ledger review that runs the scrutiny checklist. */
+function PnlTabs({ active, hrefFor }: { active: "statement" | "ledger-review"; hrefFor: (view: string | null) => string }) {
+  const tabs = [
+    { id: "statement" as const, label: "Statement", href: hrefFor(null) },
+    { id: "ledger-review" as const, label: "Ledger review", href: hrefFor("ledger-review") },
+  ];
+  return (
+    <div className="mb-4 flex gap-1 border-b border-line" role="tablist">
+      {tabs.map((t) => (
+        <Link
+          key={t.id}
+          href={t.href}
+          role="tab"
+          aria-selected={active === t.id}
+          className={clsx(
+            "-mb-px border-b-2 px-3 py-2 text-[13px] font-medium",
+            active === t.id ? "border-navy text-navy" : "border-transparent text-ink-muted hover:text-ink",
+          )}
+        >
+          {t.label}
+        </Link>
+      ))}
+    </div>
+  );
+}
 
 export default async function ProfitAndLossPage({
   searchParams,
@@ -96,6 +126,61 @@ export default async function ProfitAndLossPage({
     // A team lead signs in against a single-vertical slice; the P&L is then
     // their own vertical's, with a contribution card that ties to the scorecard.
     const scope = await resolveScorecardScope(entity);
+
+    const tabHref = (view: string | null) => withParams("/pnl", params, { view, drill: null });
+
+    // The ledger review: the scrutiny checklist run against the company's ledger. It is a whole-company
+    // check (a vendor's bills do not follow a vertical), so the vertical picker is left out of it.
+    if (params.view === "ledger-review") {
+      const review =
+        entity.verticalIds === null
+          ? await buildLedgerReview({
+              entity,
+              fyStartYear: fy,
+              periodMonths: period.periodMonths,
+              periodLabel: period.label,
+              writtenTo,
+              periodEnd: period.end,
+            })
+          : null;
+      return (
+        <>
+          <PageHeader
+            title="Profit & Loss"
+            subtitle={
+              <>
+                {period.label}
+                {ledgerAsOfLabel(writtenTo) ? ` · ${ledgerAsOfLabel(writtenTo)}` : ""} · ledger scrutiny checklist run
+                against the ledger
+              </>
+            }
+            actions={
+              <>
+                <PeriodControls financialYears={[]} currentFy={0} verticals={[]} currentVerticalId={null} />
+                {review && <DownloadExcel href="/api/export/ledger-review" />}
+              </>
+            }
+          />
+          <PnlTabs active="ledger-review" hrefFor={tabHref} />
+          {review ? (
+            <>
+              <div className="mb-4">
+                <Notice tone="info" title="Runs on the whole company's ledger">
+                  The checklist is applied to {entity.name}&apos;s books for {period.label}, whatever vertical is picked on
+                  the statement. A month the ledger has not yet reached stays &ldquo;not yet due&rdquo;; a rule that
+                  needs a document or an outside figure is marked as a manual check, not guessed.
+                </Notice>
+              </div>
+              <LedgerReviewPanel review={review} />
+            </>
+          ) : (
+            <Notice tone="caution" title="Not available for a vertical slice">
+              The ledger review checks a company&apos;s whole ledger. Switch to the company to run it.
+            </Notice>
+          )}
+        </>
+      );
+    }
 
     const requestedVertical = Number(params.vertical);
     const verticalId = verticals.some((v) => v.id === requestedVertical)
@@ -252,6 +337,8 @@ export default async function ProfitAndLossPage({
             </>
           }
         />
+
+        {entity.verticalIds === null && <PnlTabs active="statement" hrefFor={tabHref} />}
 
         <div className="space-y-4">
           {verticals.length === 0 &&
