@@ -1095,6 +1095,38 @@ async function companyStatement(
       }
       return verticalOfCustomer.get(vendorKey(name));
     };
+    /**
+     * What a customer's own fee receipts put into a vertical this year, up to a date, less the refunds already
+     * netted against it. A refund can take back no more than that from the vertical's collection: money that
+     * never reached the vertical (an advance or excess credit, which sits on the balancing line) is refunded
+     * from the balancing line, not from the vertical.
+     */
+    let feeOfCustomer: Map<string, { d: string; amt: number }[]> | null = null;
+    const nettedAlready = new Map<string, number>();
+    const nettableAgainst = async (name: string, code: string, upTo: string): Promise<number> => {
+      if (!feeOfCustomer) {
+        const rows = await query<{ name: string; vertical_id: number; d: string; amt: number }>(
+          `select lower(btrim(p.customer_name)) as name, a.vertical_id, p.payment_date::text as d, sum(a.amount_base)::float8 as amt
+             from payment_allocations a join payments p on p.id = a.payment_id
+            where a.entity_id = $1 and a.vertical_id is not null and not a.is_reimbursement
+              and p.payment_date between $2 and $3
+            group by 1, 2, 3`,
+          [entityId, fyStart, actualEnd],
+        );
+        feeOfCustomer = new Map();
+        for (const r of rows) {
+          const c = verticalCode.get(r.vertical_id);
+          if (!c) continue;
+          const key = `${vendorKey(r.name)}|${c}`;
+          const list = feeOfCustomer.get(key) ?? [];
+          list.push({ d: r.d, amt: Number(r.amt) });
+          feeOfCustomer.set(key, list);
+        }
+      }
+      const key = `${vendorKey(name)}|${code}`;
+      const received = (feeOfCustomer.get(key) ?? []).filter((x) => x.d <= upTo).reduce((s, x) => s + x.amt, 0);
+      return Math.max(0, received - (nettedAlready.get(key) ?? 0));
+    };
 
     for (const leg of legs) {
       if (!(leg.m in values.customers)) continue;
@@ -1125,18 +1157,26 @@ async function companyStatement(
         // else the one the customer's own receipts were allocated to most.
         const entryCode = leg.verticalId ? verticalCode.get(leg.verticalId) : undefined;
         const code = entryCode ?? (leg.payee ? await customerVertical(leg.payee) : undefined);
-        customerRefunds.push({
-          company: company.name,
-          month: leg.m,
-          date: leg.d,
-          customer: leg.payee ? (vendors.get(vendorKey(leg.payee))?.name ?? prettyParty(vendorKey(leg.payee))) : "(no payee named)",
-          amount: leg.cash,
-          vertical: code && verticalCodes.has(code) ? (lines.find((l) => l.code === `customers:${code}`)?.label ?? code) : null,
-        });
-        if (code && verticalCodes.has(code)) {
+        const customer = leg.payee ? (vendors.get(vendorKey(leg.payee))?.name ?? prettyParty(vendorKey(leg.payee))) : "(no payee named)";
+        const verticalLabel = code ? (lines.find((l) => l.code === `customers:${code}`)?.label ?? code) : null;
+        // Only what the customer's own fee receipts put into the vertical is taken back from it; the rest of
+        // a refund (an advance or excess credit paid back) stays on the balancing line with the advance.
+        let netted = leg.cash;
+        if (code && verticalCodes.has(code) && leg.cash < 0 && leg.payee) {
+          netted = -Math.min(-leg.cash, await nettableAgainst(leg.payee, code, leg.d));
+          const key = `${vendorKey(leg.payee)}|${code}`;
+          nettedAlready.set(key, (nettedAlready.get(key) ?? 0) - netted);
+        }
+        const toVertical = !!code && verticalCodes.has(code);
+        if (toVertical && Math.abs(netted) > 0.004) {
+          customerRefunds.push({ company: company.name, month: leg.m, date: leg.d, customer, amount: netted, vertical: verticalLabel });
           const byMonth = refundsByVertical.get(leg.m) ?? new Map<string, number>();
-          byMonth.set(code, (byMonth.get(code) ?? 0) + leg.cash);
+          byMonth.set(code!, (byMonth.get(code!) ?? 0) + netted);
           refundsByVertical.set(leg.m, byMonth);
+        }
+        const left = leg.cash - (toVertical ? netted : 0);
+        if (Math.abs(left) > 0.004) {
+          customerRefunds.push({ company: company.name, month: leg.m, date: leg.d, customer, amount: left, vertical: null });
         }
         continue;
       }
