@@ -121,6 +121,10 @@ export function buildLayout(opts: {
       parent: "customers",
       hint: "What clients repaid of the expenses paid on their behalf, from the payments upload",
     }),
+    line("customers:osb", "Less: OSB collections (billed outside the books, no bank receipt)", 1, "receipts", {
+      parent: "customers",
+      hint: "Collections against invoices billed outside the books (OSB) are in the verticals' collections above, but no money came to the bank for them, so they are taken off here (a negative figure), on a line of their own and not netted into the line below. The OSB collections sheet of the Excel lists them",
+    }),
     line("customers:other", "Receipts at the bank not in Collections (to reconcile)", 1, "receipts", {
       parent: "customers",
       hint: "What the bank received from customers that is not a vertical's fee collection or an RI recovery: advances, receipts not yet allocated, receipts for a different amount. The Receipts to reconcile sheet of the Excel lists them",

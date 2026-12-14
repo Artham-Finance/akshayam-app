@@ -75,6 +75,17 @@ export async function GET(request: Request) {
     // Row numbers on a sheet: the title block is the same for every sheet here, so any context will do.
     const rowNo = (index: number) => sheetRowOf(["."], index);
 
+    // The collections against invoices billed outside the books: a sheet of their own, a column for each actual month,
+    // and the statement's OSB line links to that sheet's total for the month.
+    const osbSheet = "OSB collections";
+    const osbContext = [
+      entity.name,
+      fyLabel(fy),
+      "Collections against invoices billed outside the books (OSB). They are in the verticals' collections but no money reached the bank, so the statement takes them off on their own line, not netted into Receipts at the bank not in Collections",
+    ];
+    const osbItems = s.osbReceipts.slice().sort((a, b) => a.date.localeCompare(b.date) || b.amount - a.amount);
+    const osbTotalRow = sheetRowOf(osbContext, osbItems.length);
+
     const grid = (
       mode: "actual" | "forecast",
       expanded: boolean,
@@ -174,6 +185,9 @@ export async function GET(request: Request) {
             } else if (item.row.hasChildren) {
               const parts = lines.filter((l) => l.parent === item.row.code).map((l) => l.code);
               out.push(parts.length ? fx(`SUM(${refs(parts, c).join(",")})`, value) : value);
+            } else if (item.row.code === "customers:osb" && mode === "actual" && osbItems.length > 0) {
+              // taken off: minus the sheet's total for the month
+              out.push(fx(`-${sheetRef(osbSheet, `${colLetter(3 + actualKeys.indexOf(m.key))}${osbTotalRow}`)}`, value));
             } else out.push(value);
           } else {
             // A total, worked from the lines of its own sheet.
@@ -369,6 +383,32 @@ export async function GET(request: Request) {
         .map((o) => [o.company, o.date, o.payee || null, o.txnType, o.account, o.amount, o.reason]),
       totals: true,
     });
+    if (osbItems.length > 0) {
+      addSheet(workbook, {
+        name: osbSheet,
+        title: "Collections against invoices billed outside the books (OSB)",
+        context: osbContext,
+        columns: [
+          { header: "Company", type: "text" },
+          { header: "Payment date", type: "date" },
+          { header: "Customer", type: "text", strong: true },
+          ...actualKeys.map((k) => ({ header: s.months.find((m) => m.key === k)!.label, type: "money" as const })),
+          { header: "Collected", type: "money", strong: true },
+        ],
+        rows: osbItems.map((o, i): SheetCell[] => {
+          const r = sheetRowOf(osbContext, i);
+          return [
+            o.company,
+            o.date,
+            o.customer,
+            ...actualKeys.map((k) => (k === o.month ? o.amount : null)),
+            fx(`SUM(D${r}:${colLetter(2 + actualKeys.length)}${r})`, o.amount),
+          ];
+        }),
+        totals: true,
+        freezeColumns: 3,
+      });
+    }
     // The customer receipts the bank ledger and the payments upload disagree on: the "Advances and other receipts" line.
     const reconcileContext = [
       entity.name,

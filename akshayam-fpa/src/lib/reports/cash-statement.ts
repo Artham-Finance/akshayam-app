@@ -79,6 +79,19 @@ export interface BillPayment {
   unmatched: number;
 }
 
+/**
+ * A collection against an invoice billed outside the books. It is in the verticals' collections (the Collections
+ * tab counts it) but no money reached the bank for it, so the statement takes it off on a line of its own.
+ */
+export interface OsbReceipt {
+  company: string;
+  month: string;
+  date: string;
+  customer: string;
+  /** what the payment was allocated to fees and reimbursement recoveries: the part that is in the statement's lines */
+  amount: number;
+}
+
 /** A payment of the payments upload that Collections does not count in full (an advance, unused credit, a part with no invoice). */
 export interface UncountedReceipt {
   company: string;
@@ -181,6 +194,8 @@ export interface CashStatementResult {
   /** payments of the upload Collections does not count in full, and the refunds to customers: the parts of the balancing line */
   uncountedReceipts: UncountedReceipt[];
   customerRefunds: CustomerRefund[];
+  /** the collections against invoices billed outside the books (OSB) in the actual months: in Collections, never at the bank */
+  osbReceipts: OsbReceipt[];
 }
 
 /* ---------- classing a posting ---------- */
@@ -252,8 +267,12 @@ export function classify(txnType: string, a: Account | null): Target {
     return { kind: "line", code: "interest" };
   }
   if (a?.cf_category === "investing" || type === "fixed_asset") {
-    // a mutual fund (a current asset the chart marks investing, or the investments group) is not an asset purchased
-    const fund = group === "investments" || (type === "other_current_asset" && a?.cf_category === "investing");
+    // A mutual fund is not an asset purchased: an account of the investments group, or a current asset the chart
+    // marks investing. A fund account is not always typed "other current asset" (one that came in from the ledger
+    // as a plain "asset" is typed so, with only its group to show it is a current asset), so the group counts too.
+    const fund =
+      group === "investments" ||
+      (a?.cf_category === "investing" && type !== "fixed_asset" && (type === "other_current_asset" || group === "other_ca"));
     return { kind: "line", code: fund ? "investments" : "investing" };
   }
   if (type === "income" || type === "other_income" || group === "other_income") return { kind: "line", code: "other_receipts" };
@@ -681,7 +700,7 @@ async function receiptDifferencesFor(entityId: number, company: string, start: s
   const upload = await query<{ d: string; label: string; amt: number }>(
     `select p.payment_date::text as d, btrim(coalesce(p.customer_name, '')) as label, sum(p.amount_base)::float8 as amt
        from payments p
-      where p.entity_id = $1 and p.payment_date between $2 and $3
+      where p.entity_id = $1 and p.payment_date between $2 and $3 and not p.is_osb
       group by 1, 2
      having abs(sum(p.amount_base)) > 0.5`,
     [entityId, start, end],
@@ -711,6 +730,21 @@ async function receiptDifferencesFor(entityId: number, company: string, start: s
   for (const b of left.bank) out.push({ company, date: b.d, customer: b.label || "(no name)", bank: b.amt, upload: null, difference: b.amt });
   for (const u of left.upload) out.push({ company, date: u.d, customer: u.label || "(no name)", bank: null, upload: u.amt, difference: -u.amt });
   return out.sort((a, b) => a.date.localeCompare(b.date) || Math.abs(b.difference) - Math.abs(a.difference));
+}
+
+/** The collections against outside-the-books invoices, by payment: the part allocated, which the statement's lines already hold. */
+async function osbReceiptsFor(entityId: number, company: string, start: string, end: string): Promise<OsbReceipt[]> {
+  const rows = await query<{ m: string; d: string; c: string; amount: number }>(
+    `select to_char(p.payment_date, 'YYYY-MM') as m, p.payment_date::text as d, btrim(coalesce(p.customer_name, '')) as c,
+            sum(a.amount_base)::float8 as amount
+       from payments p join payment_allocations a on a.payment_id = p.id
+      where p.entity_id = $1 and p.is_osb and p.payment_date between $2 and $3
+      group by 1, 2, 3
+     having abs(sum(a.amount_base)) > 0.5
+      order by 2, 4 desc`,
+    [entityId, start, end],
+  );
+  return rows.map((r) => ({ company, month: r.m, date: r.d, customer: r.c || "(no name)", amount: Number(r.amount) }));
 }
 
 /**
@@ -1233,7 +1267,7 @@ async function companyStatement(
      * their own, so the verticals agree with Collections month by month and the whole still ties to the bank.
      */
     const customerChildren = lines.filter((l) => l.parent === "customers").map((l) => l.code);
-    const feeCodes = customerChildren.filter((c) => c !== "customers:ri" && c !== "customers:other");
+    const feeCodes = customerChildren.filter((c) => c !== "customers:ri" && c !== "customers:other" && c !== "customers:osb");
     const fee = await collectionByMonthAndVertical({
       entityIds: [entityId],
       verticalIds: null,
@@ -1244,6 +1278,13 @@ async function companyStatement(
       `select to_char(p.payment_date, 'YYYY-MM') as m, sum(a.amount_base)::float8 as v
          from payment_allocations a join payments p on p.id = a.payment_id
         where a.entity_id = $1 and a.is_reimbursement and p.payment_date between $2 and $3
+        group by 1`,
+      [entityId, fyStart, actualEnd],
+    );
+    const osb = await query<{ m: string; v: number }>(
+      `select to_char(p.payment_date, 'YYYY-MM') as m, sum(a.amount_base)::float8 as v
+         from payment_allocations a join payments p on p.id = a.payment_id
+        where a.entity_id = $1 and p.is_osb and p.payment_date between $2 and $3
         group by 1`,
       [entityId, fyStart, actualEnd],
     );
@@ -1261,7 +1302,11 @@ async function companyStatement(
         if (feeCodes.includes(`customers:${code}`)) values[`customers:${code}`][k] += amount;
       }
       values["customers:ri"][k] = ri.find((x) => x.m === k)?.v ?? 0;
-      const shown = feeCodes.reduce((sum, c) => sum + values[c][k], 0) + values["customers:ri"][k];
+      // What was collected against an invoice billed outside the books is in the lines above but never reached
+      // the bank: it is taken off on a line of its own, so it is not netted into the balancing line below.
+      values["customers:osb"][k] = -(osb.find((x) => x.m === k)?.v ?? 0);
+      const shown =
+        feeCodes.reduce((sum, c) => sum + values[c][k], 0) + values["customers:ri"][k] + values["customers:osb"][k];
       values["customers:other"][k] = bank - shown;
     }
   }
@@ -1376,6 +1421,7 @@ async function companyStatement(
     receiptDifferences: actualEnd ? await receiptDifferencesFor(entityId, company.name, fyStart, actualEnd) : [],
     uncountedReceipts: actualEnd ? await uncountedReceiptsFor(entityId, company.name, fyStart, actualEnd) : [],
     customerRefunds,
+    osbReceipts: actualEnd ? await osbReceiptsFor(entityId, company.name, fyStart, actualEnd) : [],
   };
 }
 
@@ -1509,5 +1555,6 @@ async function buildCashStatementUnchecked(opts: { entity: Entity; fyStartYear: 
     receiptDifferences: parts.flatMap((p) => p.receiptDifferences),
     uncountedReceipts: parts.flatMap((p) => p.uncountedReceipts),
     customerRefunds: parts.flatMap((p) => p.customerRefunds),
+    osbReceipts: parts.flatMap((p) => p.osbReceipts),
   };
 }
