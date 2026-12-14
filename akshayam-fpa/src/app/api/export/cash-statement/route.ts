@@ -86,6 +86,16 @@ export async function GET(request: Request) {
     const osbItems = s.osbReceipts.slice().sort((a, b) => a.date.localeCompare(b.date) || b.amount - a.amount);
     const osbTotalRow = sheetRowOf(osbContext, osbItems.length);
 
+    // The customer advances: a sheet of their own the same way, and the statement's line links to its total.
+    const advanceSheet = "Customer advances";
+    const advanceContext = [
+      entity.name,
+      fyLabel(fy),
+      "Money customers paid in advance of an invoice (booked to an Unadjusted credit account) and the advances paid back to them. Not a vertical's fee collection until the customer is billed, so the statement shows them on their own line, apart from Receipts at the bank not in Collections",
+    ];
+    const advanceItems = s.customerAdvances.slice().sort((a, b) => a.date.localeCompare(b.date) || b.amount - a.amount);
+    const advanceTotalRow = sheetRowOf(advanceContext, advanceItems.length);
+
     const grid = (
       mode: "actual" | "forecast",
       expanded: boolean,
@@ -185,6 +195,8 @@ export async function GET(request: Request) {
             } else if (item.row.hasChildren) {
               const parts = lines.filter((l) => l.parent === item.row.code).map((l) => l.code);
               out.push(parts.length ? fx(`SUM(${refs(parts, c).join(",")})`, value) : value);
+            } else if (item.row.code === "customers:advance" && mode === "actual" && advanceItems.length > 0) {
+              out.push(fx(sheetRef(advanceSheet, `${colLetter(4 + actualKeys.indexOf(m.key))}${advanceTotalRow}`), value));
             } else if (item.row.code === "customers:osb" && mode === "actual" && osbItems.length > 0) {
               // taken off: minus the sheet's total for the month
               out.push(fx(`-${sheetRef(osbSheet, `${colLetter(3 + actualKeys.indexOf(m.key))}${osbTotalRow}`)}`, value));
@@ -409,7 +421,37 @@ export async function GET(request: Request) {
         freezeColumns: 3,
       });
     }
+    if (advanceItems.length > 0) {
+      addSheet(workbook, {
+        name: advanceSheet,
+        title: "Customer advances: received, and paid back",
+        context: advanceContext,
+        columns: [
+          { header: "Company", type: "text" },
+          { header: "Date", type: "date" },
+          { header: "Customer", type: "text", strong: true },
+          { header: "What", type: "text" },
+          ...actualKeys.map((k) => ({ header: s.months.find((m) => m.key === k)!.label, type: "money" as const })),
+          { header: "Advance", type: "money", strong: true },
+        ],
+        rows: advanceItems.map((a, i): SheetCell[] => {
+          const r = sheetRowOf(advanceContext, i);
+          return [
+            a.company,
+            a.date,
+            a.customer,
+            a.kind === "received" ? "Advance received" : "Advance paid back",
+            ...actualKeys.map((k) => (k === a.month ? a.amount : null)),
+            fx(`SUM(E${r}:${colLetter(3 + actualKeys.length)}${r})`, a.amount),
+          ];
+        }),
+        totals: true,
+        freezeColumns: 4,
+      });
+    }
     // The customer receipts the bank ledger and the payments upload disagree on: the "Advances and other receipts" line.
+    // an advance is on its own line and sheet; what is listed here is what the balancing line is left with
+    const reconcileItems = s.receiptDifferences.filter((r) => !(r.advance && r.difference > 0.5));
     const reconcileContext = [
       entity.name,
       fyLabel(fy),
@@ -428,7 +470,7 @@ export async function GET(request: Request) {
         { header: "Difference (bank less upload)", type: "money", strong: true },
       ],
       // The difference is the bank's figure less the upload's, worked in the sheet from the two beside it.
-      rows: s.receiptDifferences.map((r, i): SheetCell[] => {
+      rows: reconcileItems.map((r, i): SheetCell[] => {
         const row = sheetRowOf(reconcileContext, i);
         return [r.company, r.date, r.customer, r.bank, r.upload, fx(`D${row}-E${row}`, r.difference)];
       }),
@@ -443,7 +485,7 @@ export async function GET(request: Request) {
     if (actualKeys.length > 0) {
       const monthSum = (items: { month: string; amount: number }[], k: string) =>
         items.filter((i) => i.month === k).reduce((n, i) => n + i.amount, 0);
-      const refundsLeft = s.customerRefunds.filter((r) => !r.vertical).map((r) => ({ month: r.month, amount: r.amount }));
+      const refundsLeft = s.customerRefunds.filter((r) => !r.vertical && !r.note).map((r) => ({ month: r.month, amount: r.amount }));
       const refundsNetted = s.customerRefunds.filter((r) => r.vertical).map((r) => ({ month: r.month, amount: r.amount }));
       const left = s.uncountedReceipts.map((u) => ({ month: u.month, amount: u.left }));
       const line = (k: string) => s.values["customers:other"]?.[k] ?? 0;
@@ -523,7 +565,7 @@ export async function GET(request: Request) {
             null,
             null,
             r.amount,
-            r.vertical ?? "(none found: stays on the line)",
+            r.vertical ?? r.note ?? "(none found: stays on the line)",
           ],
         })),
       ].sort((x, y) => String(x.date).localeCompare(String(y.date)));

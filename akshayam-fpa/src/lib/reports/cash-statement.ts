@@ -118,6 +118,8 @@ export interface CustomerRefund {
   /** negative: money out */
   amount: number;
   vertical: string | null;
+  /** where it is not netted against a vertical, why (the part that repays the customer's advance) */
+  note?: string;
 }
 
 /** A customer receipt the bank ledger and the payments upload do not agree on: what makes the balancing line. */
@@ -131,6 +133,19 @@ export interface ReceiptDifference {
   upload: number | null;
   /** bank less upload */
   difference: number;
+  /** the receipt went to a customer's Unadjusted credit account: an advance, shown on the Customer advances line */
+  advance?: boolean;
+}
+
+/** Money a customer paid in advance of an invoice, or an advance paid back to them: the Customer advances line. */
+export interface CustomerAdvance {
+  company: string;
+  month: string;
+  date: string;
+  customer: string;
+  /** received: positive; paid back: negative */
+  amount: number;
+  kind: "received" | "refunded";
 }
 
 /** A payment that is on the "Other payments" line, and why it is not on a head of expense. */
@@ -196,6 +211,8 @@ export interface CashStatementResult {
   customerRefunds: CustomerRefund[];
   /** the collections against invoices billed outside the books (OSB) in the actual months: in Collections, never at the bank */
   osbReceipts: OsbReceipt[];
+  /** the customer advances received and paid back in the actual months: a line of their own, out of the balancing line */
+  customerAdvances: CustomerAdvance[];
 }
 
 /* ---------- classing a posting ---------- */
@@ -680,7 +697,7 @@ function gstLines(entries: [string, number][], gst: number): number[] | null {
  * on the day; what is left, or differs, is listed.
  */
 async function receiptDifferencesFor(entityId: number, company: string, start: string, end: string): Promise<ReceiptDifference[]> {
-  const bank = await query<{ d: string; label: string; amt: number }>(
+  const bank = await query<{ d: string; label: string; amt: number; adv: boolean }>(
     `select g.txn_date::text as d,
             case when g.txn_type = 'transfer_fund'
                  then coalesce((select string_agg(distinct oa.name, ' / ')
@@ -689,7 +706,11 @@ async function receiptDifferencesFor(entityId: number, company: string, start: s
                                    and coalesce(o.txn_number, '') = coalesce(g.txn_number, '')
                                    and oa.group_code is distinct from 'cash'), 'Transfer')
                  else btrim(coalesce(g.description, '')) end as label,
-            sum(g.debit - g.credit)::float8 as amt
+            sum(g.debit - g.credit)::float8 as amt,
+            bool_and(exists (select 1 from gl_entries o join accounts oa on oa.id = o.account_id
+                              where o.entity_id = g.entity_id and o.txn_type = g.txn_type and o.txn_date = g.txn_date
+                                and coalesce(o.txn_number, '') = coalesce(g.txn_number, '')
+                                and oa.name ilike 'unadjusted credit%' and o.credit > o.debit)) as adv
        from gl_entries g join accounts a on a.id = g.account_id
       where g.entity_id = $1 and a.group_code = 'cash' and g.txn_type in ('customer_payment', 'transfer_fund')
         and g.txn_date between $2 and $3
@@ -723,11 +744,11 @@ async function receiptDifferencesFor(entityId: number, company: string, start: s
     if (u) {
       left.bank.splice(left.bank.indexOf(b), 1);
       left.upload.splice(left.upload.indexOf(u), 1);
-      out.push({ company, date: b.d, customer: b.label, bank: b.amt, upload: u.amt, difference: b.amt - u.amt });
+      out.push({ company, date: b.d, customer: b.label, bank: b.amt, upload: u.amt, difference: b.amt - u.amt, advance: b.adv });
     }
   }
   // 3. what is on one side only
-  for (const b of left.bank) out.push({ company, date: b.d, customer: b.label || "(no name)", bank: b.amt, upload: null, difference: b.amt });
+  for (const b of left.bank) out.push({ company, date: b.d, customer: b.label || "(no name)", bank: b.amt, upload: null, difference: b.amt, advance: b.adv });
   for (const u of left.upload) out.push({ company, date: u.d, customer: u.label || "(no name)", bank: null, upload: u.amt, difference: -u.amt });
   return out.sort((a, b) => a.date.localeCompare(b.date) || Math.abs(b.difference) - Math.abs(a.difference));
 }
@@ -1055,6 +1076,7 @@ async function companyStatement(
   let billPayments: BillPayment[] = [];
   const otherPayments: OtherPayment[] = [];
   const customerRefunds: CustomerRefund[] = [];
+  const customerAdvances: CustomerAdvance[] = [];
 
   /* ----- actuals ----- */
   if (actualEnd) {
@@ -1162,6 +1184,30 @@ async function companyStatement(
       return Math.max(0, received - (nettedAlready.get(key) ?? 0));
     };
 
+    /**
+     * The advances customers paid, found by the account they were received into ("Unadjusted credit - <customer>"):
+     * they sit on the balancing line until the customer is billed - or is paid back. A refund first repays the same
+     * customer's advance, so the advance and its refund cancel on the line and neither is left as a figure in
+     * the month; only what is more than the advances is taken back from a vertical's collection.
+     */
+    const customerWords = (name: string) =>
+      name
+        .toLowerCase()
+        .replace(/&/g, " and ")
+        .replace(/\b(private|pvt|limited|ltd|llp|inc|the)\b/g, " ")
+        .replace(/[^a-z0-9]+/g, " ")
+        .trim();
+    const sameCustomer = (a: string, b: string) => !!a && !!b && (a === b || a.startsWith(`${b} `) || b.startsWith(`${a} `));
+    const advances = legs
+      .filter((l) => l.cash > 0 && l.account && /^unadjusted credit\b/i.test(l.account.name))
+      .map((l) => ({
+        who: customerWords(l.account!.name.replace(/^unadjusted credits?(\s+received\s+from\s+customers?)?\s*[-–:]?\s*/i, "")),
+        d: l.d,
+        amt: l.cash,
+        used: 0,
+      }))
+      .filter((a) => a.who);
+
     for (const leg of legs) {
       if (!(leg.m in values.customers)) continue;
       // a petty cash voucher is named by what it was for ("Petty_june-018-Sriram Sir Class"), not by who was paid: one party
@@ -1195,20 +1241,40 @@ async function companyStatement(
         const verticalLabel = code ? (lines.find((l) => l.code === `customers:${code}`)?.label ?? code) : null;
         // Only what the customer's own fee receipts put into the vertical is taken back from it; the rest of
         // a refund (an advance or excess credit paid back) stays on the balancing line with the advance.
+        let viaAdvance = 0;
+        if (leg.cash < 0 && leg.payee) {
+          const who = customerWords(leg.payee);
+          let need = -leg.cash;
+          for (const adv of advances) {
+            if (need < 0.005) break;
+            if (adv.d > leg.d || !sameCustomer(adv.who, who)) continue;
+            const take = Math.min(need, adv.amt - adv.used);
+            if (take <= 0) continue;
+            adv.used += take;
+            need -= take;
+            viaAdvance += take;
+          }
+        }
         let netted = leg.cash;
-        if (code && verticalCodes.has(code) && leg.cash < 0 && leg.payee) {
-          netted = -Math.min(-leg.cash, await nettableAgainst(leg.payee, code, leg.d));
+        if (code && verticalCodes.has(code) && leg.cash < 0 && leg.payee && -leg.cash - viaAdvance > 0.004) {
+          netted = -Math.min(-leg.cash - viaAdvance, await nettableAgainst(leg.payee, code, leg.d));
           const key = `${vendorKey(leg.payee)}|${code}`;
           nettedAlready.set(key, (nettedAlready.get(key) ?? 0) - netted);
         }
-        const toVertical = !!code && verticalCodes.has(code);
+        const toVertical = !!code && verticalCodes.has(code) && -leg.cash - viaAdvance > 0.004;
+        if (viaAdvance > 0.004) {
+          customerRefunds.push({
+            company: company.name, month: leg.m, date: leg.d, customer, amount: -viaAdvance, vertical: null,
+            note: "repays the customer's advance (on the Customer advances line)",
+          });
+        }
         if (toVertical && Math.abs(netted) > 0.004) {
           customerRefunds.push({ company: company.name, month: leg.m, date: leg.d, customer, amount: netted, vertical: verticalLabel });
           const byMonth = refundsByVertical.get(leg.m) ?? new Map<string, number>();
           byMonth.set(code!, (byMonth.get(code!) ?? 0) + netted);
           refundsByVertical.set(leg.m, byMonth);
         }
-        const left = leg.cash - (toVertical ? netted : 0);
+        const left = leg.cash + viaAdvance - (toVertical ? netted : 0);
         if (Math.abs(left) > 0.004) {
           customerRefunds.push({ company: company.name, month: leg.m, date: leg.d, customer, amount: left, vertical: null });
         }
@@ -1267,7 +1333,7 @@ async function companyStatement(
      * their own, so the verticals agree with Collections month by month and the whole still ties to the bank.
      */
     const customerChildren = lines.filter((l) => l.parent === "customers").map((l) => l.code);
-    const feeCodes = customerChildren.filter((c) => c !== "customers:ri" && c !== "customers:other" && c !== "customers:osb");
+    const feeCodes = customerChildren.filter((c) => c !== "customers:ri" && c !== "customers:other" && c !== "customers:osb" && c !== "customers:advance");
     const fee = await collectionByMonthAndVertical({
       entityIds: [entityId],
       verticalIds: null,
@@ -1281,6 +1347,19 @@ async function companyStatement(
         group by 1`,
       [entityId, fyStart, actualEnd],
     );
+    // The customer advances: the bank's receipts that went to an Unadjusted credit account and that the payments upload
+    // has no payment for, less what was paid back to those customers.
+    const advanceName = (label: string) =>
+      label.replace(/^unadjusted credits?(\s+received\s+from\s+customers?)?\s*[-–:]?\s*/i, "").trim() || "(customer not named)";
+    for (const r of await receiptDifferencesFor(entityId, company.name, fyStart, actualEnd)) {
+      if (!r.advance || r.difference <= 0.5) continue;
+      customerAdvances.push({
+        company: company.name, month: r.date.slice(0, 7), date: r.date, customer: advanceName(r.customer), amount: r.difference, kind: "received",
+      });
+    }
+    for (const r of customerRefunds.filter((x) => x.note)) {
+      customerAdvances.push({ company: r.company, month: r.month, date: r.date, customer: r.customer, amount: r.amount, kind: "refunded" });
+    }
     const osb = await query<{ m: string; v: number }>(
       `select to_char(p.payment_date, 'YYYY-MM') as m, sum(a.amount_base)::float8 as v
          from payment_allocations a join payments p on p.id = a.payment_id
@@ -1305,8 +1384,12 @@ async function companyStatement(
       // What was collected against an invoice billed outside the books is in the lines above but never reached
       // the bank: it is taken off on a line of its own, so it is not netted into the balancing line below.
       values["customers:osb"][k] = -(osb.find((x) => x.m === k)?.v ?? 0);
+      values["customers:advance"][k] = customerAdvances.filter((a) => a.month === k).reduce((n, a) => n + a.amount, 0);
       const shown =
-        feeCodes.reduce((sum, c) => sum + values[c][k], 0) + values["customers:ri"][k] + values["customers:osb"][k];
+        feeCodes.reduce((sum, c) => sum + values[c][k], 0) +
+        values["customers:ri"][k] +
+        values["customers:osb"][k] +
+        values["customers:advance"][k];
       values["customers:other"][k] = bank - shown;
     }
   }
@@ -1422,6 +1505,7 @@ async function companyStatement(
     uncountedReceipts: actualEnd ? await uncountedReceiptsFor(entityId, company.name, fyStart, actualEnd) : [],
     customerRefunds,
     osbReceipts: actualEnd ? await osbReceiptsFor(entityId, company.name, fyStart, actualEnd) : [],
+    customerAdvances,
   };
 }
 
@@ -1556,5 +1640,6 @@ async function buildCashStatementUnchecked(opts: { entity: Entity; fyStartYear: 
     uncountedReceipts: parts.flatMap((p) => p.uncountedReceipts),
     customerRefunds: parts.flatMap((p) => p.customerRefunds),
     osbReceipts: parts.flatMap((p) => p.osbReceipts),
+    customerAdvances: parts.flatMap((p) => p.customerAdvances),
   };
 }
