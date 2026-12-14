@@ -3,9 +3,19 @@ import { apiGuard } from "@/lib/auth/dal";
 import { getEntity } from "@/lib/entity";
 import { dateLabel } from "@/lib/format";
 import { fyLabel } from "@/lib/period";
-import { cashBalances, computeTotals } from "@/lib/cash-statement-calc";
+import { cashBalances, computeTotals, type CashLineRow, type CashRow } from "@/lib/cash-statement-calc";
 import { buildCashStatement } from "@/lib/reports/cash-statement";
-import { addSheet, createWorkbook, exportFilename, type SheetColumn } from "@/lib/reports/xlsx";
+import {
+  addSheet,
+  colLetter,
+  createWorkbook,
+  exportFilename,
+  fx,
+  sheetRef,
+  sheetRowOf,
+  type SheetCell,
+  type SheetColumn,
+} from "@/lib/reports/xlsx";
 
 export const runtime = "nodejs";
 
@@ -30,8 +40,47 @@ export async function GET(request: Request) {
     /**
      * The two tables of the page. "actual": all twelve months, the ledger's, a month not yet posted
      * empty. "forecast": the months after the last posted one, opening on its closing cash.
+     *
+     * Everything that is arithmetic is a formula. A line made of parts is the sum of them; every total
+     * is worked from the lines above it; the closing cash is the opening plus the net change, and the
+     * next month opens on it; the right-hand column adds the months. What the ledger gives, and what
+     * is keyed on a forecast, are the only typed-in figures. The collapsed sheet's lines are links to
+     * the expanded sheet's cells, so the two cannot disagree.
      */
-    const grid = (mode: "actual" | "forecast", expanded: boolean) => {
+    type Plan =
+      | { type: "opening" }
+      | { type: "heading"; label: string }
+      | { type: "subheading"; label: string }
+      | { type: "line"; row: CashLineRow }
+      | { type: "party"; head: CashLineRow; name: string; series: Record<string, number> }
+      | { type: "total"; row: Extract<CashRow, { kind: "total" }> }
+      | { type: "closing" };
+    interface Grid {
+      columns: SheetColumn[];
+      rows: SheetCell[][];
+      emphasise: number[];
+      /** the row index of each line and total, by code */
+      at: Map<string, number>;
+      closing: number;
+      /** the column index of each month key */
+      colOf: (key: string) => number;
+    }
+    const NAMES = {
+      "actual:false": "Actual (collapsed)",
+      "actual:true": "Actual (expanded)",
+      "forecast:false": "Forecast (collapsed)",
+      "forecast:true": "Forecast (expanded)",
+    } as const;
+    const nameOf = (mode: "actual" | "forecast", expanded: boolean) => NAMES[`${mode}:${expanded}` as keyof typeof NAMES];
+    // Row numbers on a sheet: the title block is the same for every sheet here, so any context will do.
+    const rowNo = (index: number) => sheetRowOf(["."], index);
+
+    const grid = (
+      mode: "actual" | "forecast",
+      expanded: boolean,
+      links?: { to: { name: string; grid: Grid } },
+      opening?: string,
+    ): Grid => {
       const forecast = mode === "forecast";
       const months = forecast ? forecastMonths : s.months;
       const worked = forecast ? forecastMonths.map((m) => m.key) : actualKeys;
@@ -40,8 +89,9 @@ export async function GET(request: Request) {
         ? cashBalances(s.openingCash, computeTotals(s.layout, s.values, actualKeys).totals.net_change, actualKeys).closing[actualKeys[actualKeys.length - 1]]
         : s.openingCash;
       const bal = cashBalances(forecast ? actualClosing : s.openingCash, totals.net_change, worked);
-      const sum = (series: Record<string, number>) => worked.reduce((n, k) => n + (series[k] ?? 0), 0);
-      const shown = (series: Record<string, number>) => months.map((m) => (worked.includes(m.key) ? series[m.key] : null));
+      const colOf = (key: string) => 1 + months.findIndex((m) => m.key === key);
+      const firstWorked = worked.length ? colOf(worked[0]) : -1;
+      const lastWorked = worked.length ? colOf(worked[worked.length - 1]) : -1;
 
       const columns: SheetColumn[] = [
         { header: "Particulars", type: "text", strong: true },
@@ -51,96 +101,209 @@ export async function GET(request: Request) {
         })),
         { header: forecast ? "Forecast\ntotal" : "Actual\nto date", type: "money", strong: true },
       ];
-      const rows: (string | number | null)[][] = [];
-      const emphasise: number[] = [];
-      const push = (label: string, series: Record<string, number>, summary: number, bold = false) => {
-        if (bold) emphasise.push(rows.length);
-        rows.push([label, ...shown(series), summary]);
-      };
 
-      push("Opening cash", bal.opening, worked.length ? bal.opening[worked[0]] : s.openingCash, true);
+      // First the order of the rows, so a formula can name a row that comes later.
+      const plan: Plan[] = [{ type: "opening" }];
       for (const row of s.layout) {
-        if (row.kind === "heading" || row.kind === "subheading") {
-          emphasise.push(rows.length);
-          rows.push([row.label, ...new Array(columns.length - 1).fill(null)]);
-        } else if (row.kind === "line") {
+        if (row.kind === "heading") plan.push({ type: "heading", label: row.label });
+        else if (row.kind === "subheading") plan.push({ type: "subheading", label: row.label });
+        else if (row.kind === "line") {
           // Collapsed: the lines that are parts of another line (a vertical, a head under all other expenses) are left out.
           if (row.parent && !expanded) continue;
-          // A part of another line is set in from it.
-          push(row.parent ? `    ${row.label}` : row.label, resolved[row.code], sum(resolved[row.code]));
+          plan.push({ type: "line", row });
           // Expanded: under a head of the actual months, the parties paid.
           if (expanded && !forecast && !row.hasChildren) {
             for (const p of s.parties[row.code] ?? []) {
               const series: Record<string, number> = {};
               for (const k of actualKeys) series[k] = p.values[k] ?? 0;
               if (Object.values(series).every((v) => Math.abs(v) < 0.5)) continue;
-              push(`${row.parent ? "        " : "    "}${p.name}`, series, sum(series));
+              plan.push({ type: "party", head: row, name: p.name, series });
             }
           }
-        } else {
-          push(row.label, totals[row.code], sum(totals[row.code]), true);
-        }
+        } else plan.push({ type: "total", row });
       }
-      push("Closing cash", bal.closing, worked.length ? bal.closing[worked[worked.length - 1]] : s.openingCash, true);
-      return { columns, rows, emphasise };
+      plan.push({ type: "closing" });
+
+      const at = new Map<string, number>();
+      plan.forEach((item, i) => {
+        if (item.type === "opening") at.set("opening", i);
+        else if (item.type === "line" || item.type === "total") at.set(item.row.code, i);
+        else if (item.type === "closing") at.set("closing", i);
+      });
+      const cell = (row: number, col: number) => `${colLetter(col)}${rowNo(row)}`;
+      const rowOfCode = (code: string) => at.get(code)!;
+      const sumAcross = (row: number, value: number): SheetCell =>
+        worked.length ? fx(`SUM(${cell(row, firstWorked)}:${cell(row, lastWorked)})`, value) : value;
+
+      const rows: SheetCell[][] = [];
+      const emphasise: number[] = [];
+      const labelOf = (item: Plan): string => {
+        if (item.type === "opening") return "Opening cash";
+        if (item.type === "closing") return "Closing cash";
+        if (item.type === "heading" || item.type === "subheading") return item.label;
+        if (item.type === "total") return item.row.label;
+        if (item.type === "party") return `${item.head.parent ? "        " : "    "}${item.name}`;
+        // A part of another line is set in from it.
+        return item.row.parent ? `    ${item.row.label}` : item.row.label;
+      };
+      const lines = plan.flatMap((item) => (item.type === "line" ? [item.row] : []));
+      // A section's own lines, not the parts of a line: what a total adds up.
+      const topOf = (section: string) => lines.filter((l) => l.section === section && !l.parent);
+      const refs = (codes: string[], col: number) => codes.map((c) => cell(rowOfCode(c), col));
+
+      plan.forEach((item, i) => {
+        if (item.type === "opening" || item.type === "closing" || item.type === "total") emphasise.push(i);
+        const out: SheetCell[] = [labelOf(item)];
+        for (const m of months) {
+          const c = colOf(m.key);
+          if (item.type === "heading" || item.type === "subheading" || !worked.includes(m.key)) {
+            out.push(null);
+          } else if (item.type === "opening") {
+            const value = bal.opening[m.key];
+            if (m.key === worked[0]) out.push(opening ? fx(opening, value) : value);
+            else out.push(fx(cell(rowOfCode("closing"), c - 1), value));
+          } else if (item.type === "closing") {
+            out.push(fx(`${cell(rowOfCode("opening"), c)}+${cell(rowOfCode("net_change"), c)}`, bal.closing[m.key]));
+          } else if (item.type === "party") {
+            out.push(item.series[m.key] ?? 0);
+          } else if (item.type === "line") {
+            const value = resolved[item.row.code][m.key];
+            const theirs = links?.to.grid.at.get(item.row.code);
+            if (links && theirs !== undefined) {
+              out.push(fx(sheetRef(links.to.name, `${colLetter(c)}${rowNo(theirs)}`), value));
+            } else if (item.row.hasChildren) {
+              const parts = lines.filter((l) => l.parent === item.row.code).map((l) => l.code);
+              out.push(parts.length ? fx(`SUM(${refs(parts, c).join(",")})`, value) : value);
+            } else out.push(value);
+          } else {
+            // A total, worked from the lines of its own sheet.
+            const value = totals[item.row.code][m.key];
+            const list = (section: string) => refs(topOf(section).map((l) => l.code), c);
+            const total = (code: string) => cell(rowOfCode(code), c);
+            let f: string | null = null;
+            switch (item.row.code) {
+              case "total_receipts":
+                if (list("receipts").length) f = `SUM(${list("receipts").join(",")})`;
+                break;
+              case "total_payments":
+                if (list("payments").length) f = `SUM(${list("payments").join(",")})`;
+                break;
+              case "total_statutory":
+                if (list("statutory").length) f = `SUM(${list("statutory").join(",")})`;
+                break;
+              case "cfo":
+                f = `${total("total_receipts")}-${total("total_payments")}-${total("total_statutory")}`;
+                break;
+              case "cfi":
+                if (list("investing").length) f = `-SUM(${list("investing").join(",")})`;
+                break;
+              case "cff": {
+                const parts = topOf("financing");
+                if (parts.length) {
+                  f = parts
+                    .map((l, k) => {
+                      const ref = cell(rowOfCode(l.code), c);
+                      return k === 0 ? (l.sign < 0 ? `-${ref}` : ref) : `${l.sign < 0 ? "-" : "+"}${ref}`;
+                    })
+                    .join("");
+                }
+                break;
+              }
+              case "net_change":
+                f = `${total("cfo")}+${total("cfi")}+${total("cff")}`;
+                break;
+            }
+            out.push(f ? fx(f, value) : value);
+          }
+        }
+        // The right-hand column.
+        if (item.type === "heading" || item.type === "subheading") out.push(null);
+        else if (item.type === "opening") {
+          out.push(worked.length ? fx(cell(i, firstWorked), bal.opening[worked[0]]) : s.openingCash);
+        } else if (item.type === "closing") {
+          out.push(worked.length ? fx(cell(i, lastWorked), bal.closing[worked[worked.length - 1]]) : s.openingCash);
+        } else if (item.type === "party") {
+          out.push(sumAcross(i, worked.reduce((n, k) => n + (item.series[k] ?? 0), 0)));
+        } else if (item.type === "line") {
+          out.push(sumAcross(i, worked.reduce((n, k) => n + (resolved[item.row.code][k] ?? 0), 0)));
+        } else {
+          out.push(sumAcross(i, worked.reduce((n, k) => n + (totals[item.row.code][k] ?? 0), 0)));
+        }
+        rows.push(out);
+      });
+      return { columns, rows, emphasise, at, closing: rowOfCode("closing"), colOf };
     };
 
     const workbook = createWorkbook();
     // Each table twice: collapsed (the lines as they first show on the page) and expanded (every part of a line,
-    // and for the actual months the parties paid under each head).
-    for (const expanded of [false, true]) {
-      const view = expanded ? "expanded" : "collapsed";
-      addSheet(workbook, {
-        name: `Actual (${view})`,
-        title: `Cash flow statement — actual, direct method (${view})`,
-        context: [
-          entity.name,
-          fyLabel(fy),
-          s.writtenTo ? `Ledger posted through ${dateLabel(s.writtenTo)}` : "No actual month",
-          expanded ? "Every part of a line, and the parties paid under each head" : "Summary lines only; the expanded sheet has the parts and the parties",
-        ],
-        ...grid("actual", expanded),
-        freezeColumns: 1,
-      });
-    }
-    if (forecastMonths.length > 0) {
-      for (const expanded of [false, true]) {
-        const view = expanded ? "expanded" : "collapsed";
-        addSheet(workbook, {
-          name: `Forecast (${view})`,
-          title: `Cash forecast — direct method (${view})`,
-          context: [
+    // and for the actual months the parties paid under each head). The collapsed sheet is built on the expanded one.
+    const sheetContext = (mode: "actual" | "forecast", expanded: boolean): string[] =>
+      mode === "actual"
+        ? [
             entity.name,
             fyLabel(fy),
-            `${forecastMonths[0].label} to ${forecastMonths[forecastMonths.length - 1].label}, opening on the last actual month's closing cash`,
-            "Budget, with the figures keyed on the statement",
-          ],
-          ...grid("forecast", expanded),
-          freezeColumns: 1,
-        });
-      }
+            s.writtenTo ? `Ledger posted through ${dateLabel(s.writtenTo)}` : "No actual month",
+            expanded ? "Every part of a line, and the parties paid under each head" : "Summary lines only; the expanded sheet has the parts and the parties",
+          ]
+        : [
+            entity.name,
+            fyLabel(fy),
+            `${forecastMonths[0]?.label} to ${forecastMonths[forecastMonths.length - 1]?.label}, opening on the last actual month's closing cash`,
+            expanded ? "Budget, with the figures keyed on the statement; every part of a line" : "Budget, with the figures keyed on the statement",
+          ];
+    const addGrid = (mode: "actual" | "forecast", expanded: boolean, g: Grid) =>
+      addSheet(workbook, {
+        name: nameOf(mode, expanded),
+        title: `${mode === "actual" ? "Cash flow statement — actual, direct method" : "Cash forecast — direct method"} (${expanded ? "expanded" : "collapsed"})`,
+        context: sheetContext(mode, expanded),
+        columns: g.columns,
+        rows: g.rows,
+        emphasise: g.emphasise,
+        freezeColumns: 1,
+      });
+
+    const actualExpanded = grid("actual", true);
+    const actualCollapsed = grid("actual", false, { to: { name: nameOf("actual", true), grid: actualExpanded } });
+    addGrid("actual", false, actualCollapsed);
+    addGrid("actual", true, actualExpanded);
+    if (forecastMonths.length > 0) {
+      // The first forecast month opens on the last actual month's closing cash, on the collapsed actual sheet.
+      const opening = actualKeys.length
+        ? sheetRef(
+            nameOf("actual", false),
+            `${colLetter(actualCollapsed.colOf(actualKeys[actualKeys.length - 1]))}${rowNo(actualCollapsed.closing)}`,
+          )
+        : undefined;
+      const forecastExpanded = grid("forecast", true, undefined, opening);
+      const forecastCollapsed = grid("forecast", false, { to: { name: nameOf("forecast", true), grid: forecastExpanded } }, opening);
+      addGrid("forecast", false, forecastCollapsed);
+      addGrid("forecast", true, forecastExpanded);
     }
 
     // Under each head, the parties paid: what opens under a line on the page.
-    const partyRows: (string | number | null)[][] = [];
+    const partyContext = [
+      entity.name,
+      fyLabel(fy),
+      "Each head of the statement and the parties its payments went to, in the actual months; “In vendor list” says whether the party is in the uploaded vendor list",
+    ];
+    const partyRows: SheetCell[][] = [];
     for (const row of s.layout) {
       if (row.kind !== "line" || row.hasChildren) continue;
       const parties = s.parties[row.code] ?? [];
       for (const p of parties) {
         const cells = actualKeys.map((k) => p.values[k] ?? 0);
         if (cells.every((v) => Math.abs(v) < 0.5)) continue;
-        partyRows.push([row.label, p.name, p.listed === null ? "" : p.listed ? "Yes" : "No", ...cells, cells.reduce((a, b) => a + b, 0)]);
+        // The right-hand column adds the months of its own row.
+        const r = sheetRowOf(partyContext, partyRows.length);
+        const total = fx(`SUM(D${r}:${colLetter(2 + actualKeys.length)}${r})`, cells.reduce((a, b) => a + b, 0));
+        partyRows.push([row.label, p.name, p.listed === null ? "" : p.listed ? "Yes" : "No", ...cells, total]);
       }
     }
     if (partyRows.length > 0) {
       addSheet(workbook, {
         name: "Payments by party",
         title: "Payments by head of expense and the parties paid",
-        context: [
-          entity.name,
-          fyLabel(fy),
-          "Each head of the statement and the parties its payments went to, in the actual months; “In vendor list” says whether the party is in the uploaded vendor list",
-        ],
+        context: partyContext,
         columns: [
           { header: "Head", type: "text", strong: true },
           { header: "Party", type: "text", strong: true },
@@ -207,14 +370,15 @@ export async function GET(request: Request) {
       totals: true,
     });
     // The customer receipts the bank ledger and the payments upload disagree on: the "Advances and other receipts" line.
+    const reconcileContext = [
+      entity.name,
+      fyLabel(fy),
+      "These explain the Receipts at the bank not in Collections line (an advance paid back to the customer later is on the payments side); correct the side that is wrong",
+    ];
     addSheet(workbook, {
       name: "Receipts to reconcile",
       title: "Customer receipts: the bank ledger against the payments upload",
-      context: [
-        entity.name,
-        fyLabel(fy),
-        "These explain the Receipts at the bank not in Collections line (an advance paid back to the customer later is on the payments side); correct the side that is wrong",
-      ],
+      context: reconcileContext,
       columns: [
         { header: "Company", type: "text" },
         { header: "Date", type: "date" },
@@ -223,7 +387,11 @@ export async function GET(request: Request) {
         { header: "In the payments upload", type: "money" },
         { header: "Difference (bank less upload)", type: "money", strong: true },
       ],
-      rows: s.receiptDifferences.map((r) => [r.company, r.date, r.customer, r.bank, r.upload, r.difference]),
+      // The difference is the bank's figure less the upload's, worked in the sheet from the two beside it.
+      rows: s.receiptDifferences.map((r, i): SheetCell[] => {
+        const row = sheetRowOf(reconcileContext, i);
+        return [r.company, r.date, r.customer, r.bank, r.upload, fx(`D${row}-E${row}`, r.difference)];
+      }),
       totals: true,
     });
 
@@ -239,8 +407,8 @@ export async function GET(request: Request) {
       const refundsNetted = s.customerRefunds.filter((r) => r.vertical).map((r) => ({ month: r.month, amount: r.amount }));
       const left = s.uncountedReceipts.map((u) => ({ month: u.month, amount: u.left }));
       const line = (k: string) => s.values["customers:other"]?.[k] ?? 0;
-      const summary: { label: string; of: (k: string) => number; bold?: boolean }[] = [
-        { label: "Receipts at the bank not in Collections (the line on the statement)", of: line, bold: true },
+      const summary: { label: string; of: (k: string) => number }[] = [
+        { label: "Receipts at the bank not in Collections (the line on the statement)", of: line },
         { label: "  Customer refunds not netted against a vertical", of: (k) => monthSum(refundsLeft, k) },
         { label: "  Payments Collections does not count in full (see Receipts breakdown)", of: (k) => monthSum(left, k) },
         {
@@ -249,54 +417,81 @@ export async function GET(request: Request) {
         },
         { label: "Memo: customer refunds netted against the vertical's collection", of: (k) => monthSum(refundsNetted, k) },
       ];
+      const summaryContext = [entity.name, fyLabel(fy), "The three parts add up to the line. Refunds netted against a vertical are not on the line: they are taken off that vertical's collection"];
+      const summaryAt = (row: number, col: number) => `${colLetter(col)}${sheetRowOf(summaryContext, row)}`;
+      const lineRow = actualExpanded.at.get("customers:other");
+      const summaryRows: SheetCell[][] = summary.map((r, i): SheetCell[] => {
+        const months = actualKeys.map((k, c): SheetCell => {
+          const value = r.of(k);
+          // The line itself is the statement's own cell; the third part is what is left of the line once the
+          // first two (the month's figures from the breakdown sheet) are taken out.
+          if (i === 0 && lineRow !== undefined) {
+            return fx(sheetRef(nameOf("actual", true), `${colLetter(actualExpanded.colOf(k))}${rowNo(lineRow)}`), value);
+          }
+          if (i === 3) return fx(`${summaryAt(0, 1 + c)}-${summaryAt(1, 1 + c)}-${summaryAt(2, 1 + c)}`, value);
+          return value;
+        });
+        const toDate = fx(`SUM(${summaryAt(i, 1)}:${summaryAt(i, actualKeys.length)})`, actualKeys.reduce((n, k) => n + r.of(k), 0));
+        return [r.label, ...months, toDate];
+      });
       addSheet(workbook, {
         name: "Receipts summary",
         title: "What the Receipts at the bank not in Collections line is made of",
-        context: [entity.name, fyLabel(fy), "The three parts add up to the line. Refunds netted against a vertical are not on the line: they are taken off that vertical's collection"],
+        context: summaryContext,
         columns: [
           { header: "Particulars", type: "text", strong: true },
           ...actualKeys.map((k) => ({ header: s.months.find((m) => m.key === k)!.label, type: "money" as const })),
           { header: "Actual\nto date", type: "money", strong: true },
         ],
-        rows: summary.map((r) => [r.label, ...actualKeys.map((k) => r.of(k)), actualKeys.reduce((n, k) => n + r.of(k), 0)]),
+        rows: summaryRows,
         emphasise: [0],
         freezeColumns: 1,
       });
 
-      const breakdown: (string | number | null)[][] = [
-        ...s.uncountedReceipts.map((u) => [
-          "Payment not counted in full",
-          u.company,
-          u.date,
-          u.customer,
-          u.number || null,
-          u.upload,
-          u.fee,
-          u.reimbursement,
-          u.left,
-          null,
-        ]),
-        ...s.customerRefunds.map((r) => [
-          "Refund to a customer",
-          r.company,
-          r.date,
-          r.customer,
-          null,
-          null,
-          null,
-          null,
-          r.amount,
-          r.vertical ?? "(none found: stays on the line)",
-        ]),
-      ].sort((a, b) => String(a[2]).localeCompare(String(b[2])));
+      const breakdownContext = [
+        entity.name,
+        fyLabel(fy),
+        "A payment: what the upload has less the part counted as fee and as reimbursement recovery is left out of Collections. A refund: money paid back to the customer, taken off the collection of the vertical shown",
+      ];
+      // What the upload has, less the part counted as fee and as reimbursement, is what is left out: worked in
+      // the sheet from the three figures beside it. A refund's amount is its own figure.
+      const breakdownItems: { date: string; cells: (row: number) => SheetCell[] }[] = [
+        ...s.uncountedReceipts.map((u) => ({
+          date: u.date,
+          cells: (row: number): SheetCell[] => [
+            "Payment not counted in full",
+            u.company,
+            u.date,
+            u.customer,
+            u.number || null,
+            u.upload,
+            u.fee,
+            u.reimbursement,
+            fx(`F${row}-G${row}-H${row}`, u.left),
+            null,
+          ],
+        })),
+        ...s.customerRefunds.map((r) => ({
+          date: r.date,
+          cells: (): SheetCell[] => [
+            "Refund to a customer",
+            r.company,
+            r.date,
+            r.customer,
+            null,
+            null,
+            null,
+            null,
+            r.amount,
+            r.vertical ?? "(none found: stays on the line)",
+          ],
+        })),
+      ].sort((x, y) => String(x.date).localeCompare(String(y.date)));
+      const breakdown: SheetCell[][] = breakdownItems.map((item, i) => item.cells(sheetRowOf(breakdownContext, i)));
       addSheet(workbook, {
         name: "Receipts breakdown",
         title: "Payments Collections does not count in full, and refunds to customers",
-        context: [
-          entity.name,
-          fyLabel(fy),
-          "A payment: what the upload has less the part counted as fee and as reimbursement recovery is left out of Collections. A refund: money paid back to the customer, taken off the collection of the vertical shown",
-        ],
+        context: breakdownContext,
         columns: [
           { header: "What", type: "text" },
           { header: "Company", type: "text" },

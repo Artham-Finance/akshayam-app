@@ -679,6 +679,8 @@ function addBudgetWorkings(
   // The same vertical order as every other sheet, so a link is one cell to one cell.
   const listed = isPartial ? shown : data.rows;
 
+  // what each column adds up to, kept so the total row carries its figure as well as its formula
+  const columnSums = new Array<number>(5 + 12 + 2).fill(0);
   listed.forEach((r, idx) => {
     const rowNo = FIRST + idx;
     const q = table[r.code] ?? [0, 0, 0, 0];
@@ -696,6 +698,10 @@ function addBudgetWorkings(
       formula: `${windowCol}${rowNo}*${COLLECTION_BUDGET_RATIO}`,
       result: revenue * COLLECTION_BUDGET_RATIO,
     });
+    cells.forEach((c, i) => {
+      if (i === 0) return;
+      columnSums[i - 1] += typeof c === "number" ? c : typeof c === "object" ? (c.result as number) : 0;
+    });
     const row = sheet.addRow(cells);
     row.eachCell({ includeEmpty: true }, (cell, i) => {
       if (i > 1) cell.numFmt = RS2;
@@ -708,7 +714,7 @@ function addBudgetWorkings(
   const totals: (string | { formula: string; result?: number })[] = ["Entity as a whole"];
   for (let c = 2; c <= 5 + 12 + 2; c++) {
     const L = letter(c);
-    totals.push({ formula: `SUM(${L}${FIRST}:${L}${totalRowNo - 1})` });
+    totals.push({ formula: `SUM(${L}${FIRST}:${L}${totalRowNo - 1})`, result: columnSums[c - 2] });
   }
   const totalRow = sheet.addRow(totals);
   totalRow.font = { bold: true };

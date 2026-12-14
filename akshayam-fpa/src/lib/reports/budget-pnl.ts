@@ -44,6 +44,8 @@ export interface BvaLine {
   /** -1 = a cost, shown positive but subtracting */
   sign: 1 | -1;
   isSubtotal: boolean;
+  /** a subtotal: the lines it adds up (a cost line subtracts), so an export can write it as a formula */
+  subtotalOf?: BvaCode[];
   /** month key -> amount, actual */
   actual: Record<string, number>;
   /** month key -> amount, budget */
@@ -248,6 +250,7 @@ export async function buildBudgetVsActualPnl(opts: {
     name: l.name,
     sign: l.sign,
     isSubtotal: !!l.subtotalOf,
+    subtotalOf: l.subtotalOf,
     actual: empty(months),
     budget: empty(months),
   }));

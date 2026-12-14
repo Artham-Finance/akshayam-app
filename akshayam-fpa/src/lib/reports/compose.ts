@@ -18,6 +18,8 @@ export interface StatementLine {
   /** 0 = group heading/total, 1 = individual ledger account */
   level: number;
   isSubtotal: boolean;
+  /** a subtotal: the group codes whose lines it adds up, so an export can write it as a formula */
+  subtotalOf?: string[];
   /** -1 means "show as positive but it subtracts", used by cost and liability lines */
   sign: number;
   groupCode: string | null;
@@ -511,6 +513,7 @@ export function assemble(
       name: group.name,
       level: 0,
       isSubtotal: group.is_subtotal,
+      subtotalOf: group.is_subtotal && group.subtotal_of ? group.subtotal_of : undefined,
       sign: group.sign,
       groupCode: group.code,
       accountId: null,

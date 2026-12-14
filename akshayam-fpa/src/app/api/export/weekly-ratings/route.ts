@@ -2,7 +2,16 @@ import { NextResponse } from "next/server";
 import { getEntity } from "@/lib/entity";
 import { dateLabel } from "@/lib/format";
 import { buildWeeklyRatings, type WeeklyRow } from "@/lib/reports/weekly-ratings";
-import { addSheet, createWorkbook, exportFilename, type SheetColumn } from "@/lib/reports/xlsx";
+import {
+  addSheet,
+  colLetter,
+  createWorkbook,
+  exportFilename,
+  fx,
+  sheetRowOf,
+  type SheetCell,
+  type SheetColumn,
+} from "@/lib/reports/xlsx";
 import { apiGuard } from "@/lib/auth/dal";
 import {
   WEEKLY_MEASURE_LABEL,
@@ -27,8 +36,6 @@ export const runtime = "nodejs";
 
 const OUTCOME: Record<string, string> = { yes: "Achieved", partly: "Partly achieved", no: "Not achieved" };
 
-const percent = (fraction: number | null) => (fraction === null ? null : fraction * 100);
-
 function summaryColumns(measure: WeeklyMeasure): SheetColumn[] {
   const actual = measure === "revenue" ? "Actual revenue (GL)" : "Actual collection";
   const committed = measure === "revenue" ? "Revenue committed" : "Collection committed";
@@ -51,7 +58,12 @@ function summaryColumns(measure: WeeklyMeasure): SheetColumn[] {
   ];
 }
 
-function summaryRow(measure: WeeklyMeasure, r: WeeklyRow): (string | number | null)[] {
+/** `row` is the sheet row the vertical lands on: the share of the commitment is worked in the sheet from its own cells. */
+function summaryRow(measure: WeeklyMeasure, r: WeeklyRow, row: number): SheetCell[] {
+  const offset = measure === "collection" ? 2 : 0;
+  const committed = `${colLetter(2 + offset)}${row}`;
+  const actual = `${colLetter(4 + offset)}${row}`;
+  const share = r.pctOfCommitment === null ? "" : r.pctOfCommitment * 100;
   return [
     r.label,
     r.budget,
@@ -59,7 +71,7 @@ function summaryRow(measure: WeeklyMeasure, r: WeeklyRow): (string | number | nu
     r.hasCommitment ? r.committed : null,
     r.commitmentRating,
     r.actual,
-    percent(r.pctOfCommitment),
+    fx(`IF(${committed}=0,"",${actual}/${committed}*100)`, share),
     r.actualRating,
     r.achieved ? OUTCOME[r.achieved] : null,
     r.remarks,
@@ -106,14 +118,15 @@ export async function GET(request: Request) {
       ["collection", collection],
     ] as const) {
       const label = WEEKLY_MEASURE_LABEL[measure];
+      const summaryContext = context(measure, [
+        ...(measure === "collection" && data.arAsOf ? [`Receivables as at ${dateLabel(data.arAsOf)}`] : []),
+      ]);
       addSheet(workbook, {
         name: label,
         title: `MAK meeting — ${label}, week ended ${dateLabel(weekEnd)}`,
-        context: context(measure, [
-          ...(measure === "collection" && data.arAsOf ? [`Receivables as at ${dateLabel(data.arAsOf)}`] : []),
-        ]),
+        context: summaryContext,
         columns: summaryColumns(measure),
-        rows: data.rows.map((r) => summaryRow(measure, r)),
+        rows: data.rows.map((r, i) => summaryRow(measure, r, sheetRowOf(summaryContext, i))),
         totals: true,
         freezeColumns: 1,
       });
