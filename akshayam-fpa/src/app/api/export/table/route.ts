@@ -3,7 +3,7 @@ import { z } from "zod";
 import { apiGuard } from "@/lib/auth/dal";
 import { getAvailableFinancialYears, getEntity } from "@/lib/entity";
 import { getReportingPeriod } from "@/lib/reporting-period";
-import { addSheet, createWorkbook, exportFilename } from "@/lib/reports/xlsx";
+import { addSheet, createWorkbook, exportFilename, inferSums } from "@/lib/reports/xlsx";
 
 export const runtime = "nodejs";
 
@@ -54,14 +54,18 @@ export async function POST(request: Request) {
 
     const width = body.columns.length;
     const workbook = createWorkbook();
+    const context = [entity.name, body.page, period.label, ...(body.note ? [body.note] : [])].filter(
+      (part, i, all) => part && all.indexOf(part) === i,
+    );
+    const columns = body.columns.map((c, i) => ({ header: c.header, type: c.type, strong: i === 0 }));
+    const typed = body.rows.map((r) => Array.from({ length: width }, (_, i) => r[i] ?? null));
     addSheet(workbook, {
       name: body.title || body.page || "Table",
       title: body.title || body.page,
-      context: [entity.name, body.page, period.label, ...(body.note ? [body.note] : [])].filter(
-        (part, i, all) => part && all.indexOf(part) === i,
-      ),
-      columns: body.columns.map((c, i) => ({ header: c.header, type: c.type, strong: i === 0 })),
-      rows: body.rows.map((r) => Array.from({ length: width }, (_, i) => r[i] ?? null)),
+      context,
+      columns,
+      // Subtotals and totals the page sent as figures are written as sums where the figures bear it out.
+      rows: inferSums(columns, typed, context, body.bold),
       emphasise: body.bold,
       freezeColumns: 1,
     });

@@ -1,7 +1,16 @@
 import { NextResponse } from "next/server";
 import { getEntity } from "@/lib/entity";
 import { buildCustomerRevenueTrend } from "@/lib/reports/customer-trend";
-import { addSheet, createWorkbook, exportFilename, type SheetColumn } from "@/lib/reports/xlsx";
+import {
+  addSheet,
+  colLetter,
+  createWorkbook,
+  exportFilename,
+  fx,
+  sheetRowOf,
+  type SheetCell,
+  type SheetColumn,
+} from "@/lib/reports/xlsx";
 import { apiGuard } from "@/lib/auth/dal";
 
 export const runtime = "nodejs";
@@ -23,20 +32,40 @@ export async function GET() {
       { header: "Total", type: "money", strong: true },
     ];
 
+    const context = [
+      entity.name,
+      "Basis: the ledger where uploaded, Zoho Invoice Details where not, net of RI reimbursement recharges",
+      `${trend.rows.length} customer(s)`,
+    ];
+    // A customer's Total adds its years; the Total row at the top adds the customers' cells of each column. Only
+    // each customer's yearly figures are typed in.
+    const yearCols = trend.years.length;
+    const lastYear = colLetter(yearCols);
+    const totalCol = colLetter(yearCols + 1);
+    const firstCustomer = sheetRowOf(context, 1);
+    const lastCustomer = sheetRowOf(context, trend.rows.length);
+    const down = (col: string, value: number): SheetCell =>
+      trend.rows.length > 0 ? fx(`SUM(${col}${firstCustomer}:${col}${lastCustomer})`, value) : value;
+    const rows: SheetCell[][] = [
+      [
+        "Total",
+        ...trend.years.map((y, i) => down(colLetter(1 + i), trend.totalByYear[y.fy] ?? 0)),
+        down(totalCol, trend.grandTotal),
+      ],
+      ...trend.rows.map((r, i): SheetCell[] => [
+        r.customer,
+        ...trend.years.map((y) => r.byYear[y.fy] ?? 0),
+        yearCols > 0 ? fx(`SUM(B${sheetRowOf(context, 1 + i)}:${lastYear}${sheetRowOf(context, 1 + i)})`, r.total) : r.total,
+      ]),
+    ];
+
     const workbook = createWorkbook();
     addSheet(workbook, {
       name: "Customer trend",
       title: "Customer-wise revenue, year on year",
-      context: [
-        entity.name,
-        "Basis: the ledger where uploaded, Zoho Invoice Details where not, net of RI reimbursement recharges",
-        `${trend.rows.length} customer(s)`,
-      ],
+      context,
       columns,
-      rows: [
-        ["Total", ...trend.years.map((y) => trend.totalByYear[y.fy] ?? 0), trend.grandTotal],
-        ...trend.rows.map((r) => [r.customer, ...trend.years.map((y) => r.byYear[y.fy] ?? 0), r.total]),
-      ],
+      rows,
       emphasise: [0],
       rule: [1],
       freezeColumns: 1,

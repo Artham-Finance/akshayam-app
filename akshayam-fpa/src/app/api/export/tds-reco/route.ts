@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getEntity } from "@/lib/entity";
 import { fyLabel, type QuarterNo } from "@/lib/period";
 import { buildTdsRecoExport, TDS_SEGMENT_LABEL, type TdsSegment } from "@/lib/reports/tds";
-import { addSheet, createWorkbook, exportFilename, type SheetColumn } from "@/lib/reports/xlsx";
+import { addSheet, createWorkbook, exportFilename, fx, sheetRowOf, type SheetColumn } from "@/lib/reports/xlsx";
 import { apiGuard } from "@/lib/auth/dal";
 
 export const runtime = "nodejs";
@@ -84,19 +84,24 @@ export async function GET(request: Request) {
     ];
 
     const workbook = createWorkbook();
+    const summaryContext = [...context, `${reco.summary.length} customer(s)`];
     addSheet(workbook, {
       name: "Summary",
       title: "TDS reconciliation — by customer",
-      context: [...context, `${reco.summary.length} customer(s)`],
+      context: summaryContext,
       columns: SUMMARY_COLUMNS,
-      rows: reco.summary.map((r) => [
-        r.label,
-        r.verticalCode ?? "—",
-        segmentLabel(r.segment),
-        r.books,
-        r.form26as,
-        r.difference,
-      ]),
+      // The difference is the books' figure less Form 26AS's, worked in the sheet from the two beside it.
+      rows: reco.summary.map((r, i) => {
+        const row = sheetRowOf(summaryContext, i);
+        return [
+          r.label,
+          r.verticalCode ?? "—",
+          segmentLabel(r.segment),
+          r.books,
+          r.form26as,
+          fx(`D${row}-E${row}`, r.difference),
+        ];
+      }),
       totals: true,
     });
     addSheet(workbook, {

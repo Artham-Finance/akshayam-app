@@ -191,6 +191,7 @@ export function buildLedgerReviewWorkbook(review: LedgerReview): ExcelJS.Workboo
       { header: "What failed", type: "text" },
     ],
     rows,
+    totals: true,
   });
 
   return workbook;
