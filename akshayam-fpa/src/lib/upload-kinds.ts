@@ -203,6 +203,24 @@ export const UPLOAD_KINDS: Omit<UploadKindInfo, "lastUpload">[] = [
     companies: ["rbjv", "akshayam"],
   },
   {
+    kind: "ledger_checklist",
+    title: "GL review checklist",
+    zohoPath: "Not a Zoho report — the firm's own Ledger Scrutiny Checklist workbook (head, vendor and a numbered rule per line)",
+    blurb:
+      "The rules the Ledger review tab on the P&L runs against the General Ledger, for the company on this view. The sheet is the " +
+      "checklist's own grid: a column for the head of expense or asset (Expense/Asset head list), one for the vendor (Vendors) and one " +
+      "for the numbered rules (Rules); any month columns are ignored. A head is on the first line of its block, and the block's rules " +
+      "run beneath it. Each rule is read by its wording: \"bills accounted\" is an entry on the head each month, \"bank payment made\" " +
+      "is a payment against every bill (with the date it was paid), \"TDS deducted\" is TDS credited against every bill, and a rule " +
+      "that says every quarter or half year is checked on that cycle. Any other rule is a manual check. A head is found in the " +
+      "company's chart of accounts by its name; where the account is named differently, or the ledger writes the vendor differently, " +
+      "add a \"Ledger account\" or \"Payee\" column (several names separated by a semicolon). Replaces the whole checklist of the " +
+      "company on every upload; a company with none uploaded keeps the built-in checklist.",
+    cadence: "When the checklist changes",
+    needsAsOf: false,
+    companies: ["rbjv", "akshayam"],
+  },
+  {
     kind: "reimbursement_bills",
     title: "Bills — item-wise (for RE / RI reconciliation)",
     zohoPath: "Purchases → Bills → Export (item-wise), or Settings → Import/Export → Export Data",

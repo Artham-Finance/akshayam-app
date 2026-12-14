@@ -194,5 +194,41 @@ export function buildLedgerReviewWorkbook(review: LedgerReview): ExcelJS.Workboo
     totals: true,
   });
 
+  /* ---------------- the bank payment dates ---------------- */
+
+  // The checklist's "Bank payment made on ___": each bill of a head and the date(s) it was paid from the bank,
+  // a row to a payment (a bill paid in parts has a row for each; one not paid has a row that says so).
+  const paid: (string | number | null)[][] = [];
+  for (const block of review.blocks) {
+    for (const rule of block.rules) {
+      if (rule.kind !== "payment") continue;
+      for (const m of review.months) {
+        for (const bill of rule.months[m.key]?.payments ?? []) {
+          const base = [block.head.trim(), block.vendor?.trim() ?? "", m.label, bill.billDate, bill.reference || "—", bill.party || "—"];
+          if (bill.paid.length === 0) paid.push([...base, bill.amount, null, null]);
+          else bill.paid.forEach((p, i) => paid.push([...base, i === 0 ? bill.amount : null, p.amount, p.date]));
+        }
+      }
+    }
+  }
+  addSheet(workbook, {
+    name: "Bank payments",
+    title: "Ledger review — bank payment dates",
+    context: [...context, `${paid.length} payment(s)`],
+    columns: [
+      { header: "Head", type: "text" },
+      { header: "Vendor", type: "text" },
+      { header: "Month", type: "text" },
+      { header: "Bill date", type: "date" },
+      { header: "Bill", type: "text" },
+      { header: "Party", type: "text" },
+      { header: "Bill amount", type: "money" },
+      { header: "Paid", type: "money" },
+      { header: "Paid from the bank on", type: "date", strong: true },
+    ],
+    rows: paid,
+    totals: true,
+  });
+
   return workbook;
 }

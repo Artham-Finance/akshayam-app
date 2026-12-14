@@ -84,6 +84,56 @@ function FindingsTable({ month, result }: { month: ReviewMonth; result: MonthRes
   );
 }
 
+/** The checklist's "Bank payment made on ___", filled in: every bill of the head and the date(s) it was paid from the bank. */
+function BankPayments({ rule, months }: { rule: RuleResult; months: ReviewMonth[] }) {
+  const rows = months
+    .filter((m) => m.inPeriod)
+    .flatMap((m) => (rule.months[m.key]?.payments ?? []).map((b) => ({ month: m, bill: b })));
+  if (rows.length === 0) return null;
+  return (
+    <details className="mt-1">
+      <summary className="cursor-pointer text-[12px] font-medium text-ink-muted">
+        Bank payment dates · {rows.length} bill{rows.length === 1 ? "" : "s"}
+      </summary>
+      <table className="mt-1 w-full text-[12px]">
+        <thead>
+          <tr className="text-left text-ink-faint">
+            <th className="py-1 pr-3 font-medium">Month</th>
+            <th className="py-1 pr-3 font-medium">Bill date</th>
+            <th className="py-1 pr-3 font-medium">Bill</th>
+            <th className="py-1 pr-3 font-medium">Party</th>
+            <th className="py-1 pr-3 text-right font-medium">Bill amount</th>
+            <th className="py-1 font-medium">Paid from the bank on</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(({ month, bill }, i) => (
+            <tr key={i} className="border-t border-line align-top">
+              <td className="whitespace-nowrap py-1 pr-3">{month.label}</td>
+              <td className="whitespace-nowrap py-1 pr-3">{dateShort(bill.billDate)}</td>
+              <td className="py-1 pr-3">{bill.reference || "—"}</td>
+              <td className="py-1 pr-3">{bill.party || "—"}</td>
+              <td className="whitespace-nowrap py-1 pr-3 text-right tabular-nums">{money(bill.amount)}</td>
+              <td className="py-1">
+                {bill.paid.length === 0 ? (
+                  <span className="text-negative">Not paid</span>
+                ) : (
+                  bill.paid.map((x, k) => (
+                    <span key={k} className="mr-3 whitespace-nowrap">
+                      {dateShort(x.date)}
+                      {bill.paid.length > 1 && <span className="text-ink-faint"> ({money(x.amount)})</span>}
+                    </span>
+                  ))
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </details>
+  );
+}
+
 function RuleRow({ rule, months }: { rule: RuleResult; months: ReviewMonth[] }) {
   const failing = months.filter((m) => rule.months[m.key]?.status === "exception");
   return (
@@ -109,6 +159,7 @@ function RuleRow({ rule, months }: { rule: RuleResult; months: ReviewMonth[] }) 
         </div>
       </div>
       {rule.note && <p className="mt-1 text-[11.5px] text-ink-muted">{rule.note}</p>}
+      {rule.kind === "payment" && <BankPayments rule={rule} months={months} />}
       {failing.length > 0 && (
         <details className="mt-1">
           <summary className="cursor-pointer text-[12px] font-medium text-negative">

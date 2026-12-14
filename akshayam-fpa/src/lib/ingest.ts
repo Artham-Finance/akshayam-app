@@ -23,6 +23,8 @@ import type { TdsCorrectionParseResult, TdsCorrectionRow } from "@/lib/parse/tds
 import type { HistoricalPlParseResult } from "@/lib/parse/historical-pl";
 import type { BadDebtParseResult } from "@/lib/parse/bad-debts";
 import type { VendorHeadParseResult } from "@/lib/parse/vendor-heads";
+import type { ChecklistParseResult } from "@/lib/parse/ledger-checklist";
+import { matchAccounts } from "@/lib/ledger-checklist";
 
 /**
  * Committing a parsed file into the database.
@@ -1135,6 +1137,67 @@ export async function commitVendorHeads(
       ]),
     );
     return { uploadId, rowsInserted, newAccounts: [], newVerticals: [], needsReview: [] };
+  });
+}
+
+/**
+ * Load the Ledger Scrutiny Checklist. A file replaces the whole checklist of the company, and each head is
+ * found in the company's chart of accounts now (the workbook's own "Ledger account" where it names one, the
+ * head otherwise), so the review does not have to guess. A head that matches no account is kept as it is and
+ * reported: the review will say it is not in the company's chart rather than skip it.
+ */
+export async function commitLedgerChecklist(
+  entityId: number,
+  parsed: ChecklistParseResult,
+  meta: FileMeta,
+): Promise<CommitResult & { unmatched: string[] }> {
+  return transaction(async (client) => {
+    const chart = (
+      await client.query<{ name: string }>("select name from accounts where entity_id = $1", [entityId])
+    ).rows.map((r) => r.name);
+
+    const unmatched: string[] = [];
+    const resolved = parsed.blocks.map((block) => {
+      const named = block.accounts.length > 0 ? block.accounts : [block.head];
+      const accounts: string[] = [];
+      let missed = false;
+      for (const name of named) {
+        const found = matchAccounts(name, chart);
+        if (found.length === 0) {
+          missed = true;
+          accounts.push(name.trim());
+        } else accounts.push(...found);
+      }
+      if (missed && chart.length > 0) unmatched.push(block.head.trim());
+      return { block, accounts: [...new Set(accounts)] };
+    });
+
+    const uploadId = await createUpload(
+      client, entityId, "ledger_checklist", meta, null, null,
+      parsed.detected.rules, { detected: parsed.detected, warnings: parsed.warnings },
+    );
+    await client.query("delete from ledger_checklist where entity_id = $1 and upload_id <> $2", [entityId, uploadId]);
+
+    const rows: unknown[][] = [];
+    resolved.forEach(({ block, accounts }, b) => {
+      block.rules.forEach((rule, r) => {
+        rows.push([
+          entityId, uploadId, b + 1, r + 1, block.head.trim(), block.vendor, accounts, block.payees,
+          rule.text, JSON.stringify(rule.test), !!rule.omitVendor, rule.sheetRow,
+        ]);
+      });
+    });
+    // a head the checklist lists with no rule: kept, so the review can say it has none yet
+    parsed.unruledHeads.forEach((head, i) => {
+      rows.push([entityId, uploadId, 100000 + i, 1, head.trim(), null, [], [], null, null, false, null]);
+    });
+    const rowsInserted = await bulkInsert(
+      client,
+      "ledger_checklist",
+      ["entity_id", "upload_id", "block_no", "rule_no", "head", "vendor", "accounts", "payees", "rule_text", "test", "omit_vendor", "sheet_row"],
+      rows,
+    );
+    return { uploadId, rowsInserted, newAccounts: [], newVerticals: [], needsReview: [], unmatched };
   });
 }
 

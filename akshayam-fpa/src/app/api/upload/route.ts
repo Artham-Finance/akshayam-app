@@ -21,11 +21,13 @@ import {
   commitRevenueTransferEntries,
   commitTrialBalance,
   commitVendorHeads,
+  commitLedgerChecklist,
   type CommitResult,
 } from "@/lib/ingest";
 import { parseBudgetWorkbook } from "@/lib/parse/budget";
 import { parseBadDebts } from "@/lib/parse/bad-debts";
 import { parseVendorHeads } from "@/lib/parse/vendor-heads";
+import { parseLedgerChecklist } from "@/lib/parse/ledger-checklist";
 import { parseGeneralLedger } from "@/lib/parse/gl";
 import { parseHistoricalPl } from "@/lib/parse/historical-pl";
 import { parseOsbExpenses } from "@/lib/parse/osb-expenses";
@@ -48,6 +50,7 @@ const KINDS = [
   "gl", "opening_tb", "invoices", "payments", "ar_aging", "credit_notes", "retainers",
   "budget", "tds_26as", "reimbursement_bills", "reimbursement_expense_txns", "osb_entries",
   "osb_expenses", "tds_corrections", "historical_pl", "bad_debts", "vendor_heads",
+  "ledger_checklist",
 ] as const;
 type Kind = (typeof KINDS)[number];
 
@@ -360,6 +363,30 @@ export async function POST(request: Request) {
         if (parsed.detected.creditCards > 0) {
           notes.push(
             `${parsed.detected.creditCards} credit card(s) have no head of their own: a payment to a card is traced to the bills booked for it, and takes their heads.`,
+          );
+        }
+        break;
+      }
+      case "ledger_checklist": {
+        const parsed = await parseLedgerChecklist(bytes);
+        const committed = await commitLedgerChecklist(entity.id, parsed, meta);
+        result = committed;
+        warnings = [...parsed.warnings];
+        detected = parsed.detected;
+        summary = {
+          heads: parsed.detected.heads,
+          rules: parsed.detected.rules,
+          testable: parsed.detected.testable,
+          manual: parsed.detected.manual,
+        };
+        notes = [
+          `Loaded ${parsed.detected.rules} rule(s) under ${parsed.detected.heads} head(s). The Ledger review on the P&L now runs ${entity.name}'s own checklist: ${parsed.detected.testable} rule(s) are tested against the ledger and ${parsed.detected.manual} are manual checks.`,
+        ];
+        if (committed.unmatched.length > 0) {
+          const list = committed.unmatched.slice(0, 8).map((h) => `"${h}"`).join(", ");
+          warnings.push(
+            `${committed.unmatched.length} head(s) match no account in this company's chart (${list}${committed.unmatched.length > 8 ? ", ..." : ""}). ` +
+              `They show as "not in this company's chart" until the sheet names the account in a "Ledger account" column.`,
           );
         }
         break;
