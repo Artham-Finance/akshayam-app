@@ -95,6 +95,8 @@ export interface ChecklistBlock {
   payees?: string[];
   /** the rules are only for these companies' books (by entity slug); a group view runs them all */
   onlyFor?: string[];
+  /** the account is looked for in these companies' charts only (an uploaded checklist belongs to one company) */
+  entityIds?: number[];
   /** the account is expected in the books even if the chart has none: a missing one is itself the finding */
   required?: boolean;
   /** false: used by the summary only, not a row of the grid */

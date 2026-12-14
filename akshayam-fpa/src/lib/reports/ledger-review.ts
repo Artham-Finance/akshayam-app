@@ -10,6 +10,7 @@ import {
   type ChecklistRule,
   type RuleStatus,
   type RuleTest,
+  type SummaryItem,
 } from "@/lib/ledger-review-rules";
 
 /**
@@ -38,10 +39,24 @@ export interface Finding {
   detail: string;
 }
 
+/** A bill on a head and the bank payment(s) made against it: what the checklist's "Bank payment made on ___" asks for. */
+export interface BillPayment {
+  /** the bill's date */
+  billDate: string;
+  reference: string;
+  party: string;
+  /** what was payable on the bill (the amount paid, for a direct bank payment) */
+  amount: number;
+  /** each bank payment against it, by date */
+  paid: { date: string; amount: number }[];
+}
+
 export interface MonthResult {
   status: RuleStatus;
   summary: string;
   findings: Finding[];
+  /** the payment rule only: every bill of the month with the date(s) it was paid from the bank */
+  payments?: BillPayment[];
 }
 
 export interface RuleResult {
@@ -188,6 +203,8 @@ interface BillLinks {
   payable: number;
   paid: number;
   lastPaid: string | null;
+  /** each payment entry against the bill */
+  payments: { date: string; amount: number }[];
   tds: number;
   /** the payables accounts the bill is credited to (a credit card is one) */
   payableAccounts: Set<string>;
@@ -392,6 +409,7 @@ function runPayment(ctx: BlockContext): Record<string, MonthResult> {
       continue;
     }
     const overdue: Finding[] = [];
+    const payments: BillPayment[] = [];
     let waiting = 0;
     let paid = 0;
     let testable = 0;
@@ -400,9 +418,17 @@ function runPayment(ctx: BlockContext): Record<string, MonthResult> {
         // paid from the bank in the same entry
         paid++;
         testable++;
+        payments.push({ billDate: g.date, reference: g.number, party: g.party, amount: g.amount, paid: [{ date: g.date, amount: g.amount }] });
         continue;
       }
       if (!g.links || g.links.payable <= 0) continue; // booked without a payable: nothing to pay against
+      payments.push({
+        billDate: g.date,
+        reference: g.number,
+        party: g.party,
+        amount: g.links.payable,
+        paid: [...g.links.payments].sort((a, b) => a.date.localeCompare(b.date)),
+      });
       testable++;
       const outstanding = g.links.payable - g.links.paid;
       if (outstanding <= MONEY_TOLERANCE) {
@@ -424,6 +450,7 @@ function runPayment(ctx: BlockContext): Record<string, MonthResult> {
     else if (overdue.length > 0) out[m.key] = result("exception", `${overdue.length} of ${testable} bill(s) unpaid`, overdue);
     else if (waiting > 0) out[m.key] = result("pending", `${waiting} bill(s) raised in the last ${PAYMENT_GRACE_DAYS} days, not yet paid`);
     else out[m.key] = result("pass", `${paid} bill(s) paid`);
+    if (testable > 0) out[m.key].payments = payments;
   }
   return out;
 }
@@ -718,6 +745,94 @@ function toEntry(row: {
   };
 }
 
+interface ChecklistSet {
+  blocks: ChecklistBlock[];
+  summary: SummaryItem[];
+  unruled: string[];
+}
+
+const withoutNumber = (text: string) => text.replace(/^\s*\d+\s*[.)]?\s*/, "").replace(/_+/g, "").replace(/\s+/g, " ").trim();
+
+/**
+ * The checklist the review runs for a view.
+ *
+ * A company that has uploaded its checklist (the "GL review checklist" on the Upload tab) runs that one: a block
+ * for each head and vendor, and a summary line for each. A company that has not keeps the built-in checklist.
+ * The group view runs each member's own checklist, each looked for in that member's chart only, and the
+ * built-in one for any member that has none; with no upload anywhere it is the built-in checklist, as ever.
+ */
+async function loadChecklist(entity: Entity): Promise<ChecklistSet> {
+  const builtIn: ChecklistSet = { blocks: CHECKLIST_BLOCKS, summary: SUMMARY_ITEMS, unruled: UNRULED_HEADS };
+  const rows = await query<{
+    entity_id: number;
+    entity_name: string;
+    block_no: number;
+    head: string;
+    vendor: string | null;
+    accounts: string[];
+    payees: string[];
+    rule_text: string | null;
+    test: RuleTest | null;
+    omit_vendor: boolean;
+  }>(
+    `select c.entity_id, e.name as entity_name, c.block_no, c.head, c.vendor, c.accounts, c.payees,
+            c.rule_text, c.test, c.omit_vendor
+       from ledger_checklist c join entities e on e.id = c.entity_id
+      where c.entity_id = any($1::int[])
+      order by c.entity_id, c.block_no, c.rule_no`,
+    [entity.memberIds],
+  );
+  if (rows.length === 0) return builtIn;
+
+  const several = entity.memberIds.length > 1;
+  const uploaded = new Set(rows.map((r) => r.entity_id));
+  const blocks: ChecklistBlock[] = [];
+  const summary: SummaryItem[] = [];
+  const unruled: string[] = [];
+  const byBlock = new Map<string, ChecklistBlock>();
+
+  for (const r of rows) {
+    const company = several ? ` (${r.entity_name.split(/\s+/)[0]})` : "";
+    if (r.rule_text === null || r.test === null) {
+      unruled.push(`${r.head}${company}`);
+      continue;
+    }
+    const key = `u${r.entity_id}-${r.block_no}`;
+    let block = byBlock.get(key);
+    if (!block) {
+      block = {
+        key,
+        head: r.head,
+        vendor: r.vendor,
+        accounts: r.accounts,
+        ...(r.payees.length ? { payees: r.payees } : {}),
+        ...(several ? { entityIds: [r.entity_id] } : {}),
+        rules: [],
+      };
+      byBlock.set(key, block);
+      blocks.push(block);
+    }
+    block.rules.push({ text: r.rule_text, test: r.test, ...(r.omit_vendor ? { omitVendor: true } : {}) });
+  }
+  for (const block of blocks) {
+    const company = several ? ` (${rows.find((r) => `u${r.entity_id}-${r.block_no}` === block.key)?.entity_name.split(/\s+/)[0] ?? ""})` : "";
+    summary.push({
+      head: `${block.head.trim()}${block.vendor ? ` - ${block.vendor.trim()}` : ""}${company}`,
+      checklist: block.rules.map((x) => withoutNumber(x.text)).join("; "),
+      blocks: [block.key],
+    });
+  }
+
+  // a member with no checklist of its own keeps the built-in one, looked for in its chart only
+  const without = entity.memberIds.filter((id) => !uploaded.has(id));
+  if (without.length > 0) {
+    blocks.push(...CHECKLIST_BLOCKS.map((b) => ({ ...b, entityIds: without })));
+    summary.push(...SUMMARY_ITEMS);
+    unruled.push(...UNRULED_HEADS);
+  }
+  return { blocks, summary, unruled };
+}
+
 export async function buildLedgerReview(opts: {
   entity: Entity;
   fyStartYear: number;
@@ -744,8 +859,10 @@ export async function buildLedgerReview(opts: {
   }
   const allAccounts = [...accountById.values()];
 
+  const checklist = await loadChecklist(entity);
+
   const wanted = new Set<string>();
-  for (const b of CHECKLIST_BLOCKS) {
+  for (const b of checklist.blocks) {
     b.accounts.forEach((n) => wanted.add(normaliseName(n)));
     b.rules.forEach((r) => r.accounts?.forEach((n) => wanted.add(normaliseName(n))));
   }
@@ -779,7 +896,7 @@ export async function buildLedgerReview(opts: {
   const linkFor = (key: string) => {
     let l = links.get(key);
     if (!l) {
-      l = { payable: 0, paid: 0, lastPaid: null, tds: 0, payableAccounts: new Set() };
+      l = { payable: 0, paid: 0, lastPaid: null, payments: [], tds: 0, payableAccounts: new Set() };
       links.set(key, l);
     }
     return l;
@@ -789,6 +906,7 @@ export async function buildLedgerReview(opts: {
       if (e.type === "vendor_payment" && e.debit > 0) {
         const l = linkFor(e.group);
         l.paid += e.debit;
+        l.payments.push({ date: e.date, amount: e.debit });
         l.lastPaid = !l.lastPaid || e.date > l.lastPaid ? e.date : l.lastPaid;
       } else if (e.type !== "vendor_payment" && e.credit > 0) {
         const l = linkFor(e.group);
@@ -812,7 +930,7 @@ export async function buildLedgerReview(opts: {
   const base: Context = { asOf, months: periodMonths, allMonths, entries, links };
 
   const blocks: BlockResult[] = [];
-  for (const block of CHECKLIST_BLOCKS) {
+  for (const block of checklist.blocks) {
     const applies = entity.isGroup || !block.onlyFor || block.onlyFor.includes(entity.slug);
     const payees = (block.payees ?? []).map(normaliseName);
     const hasSide = block.rules.some((r) => r.test.kind === "posting" && r.test.side === "credit");
@@ -832,7 +950,9 @@ export async function buildLedgerReview(opts: {
       const names = rule.accounts ?? block.accounts;
       const keys = new Set(names.map(normaliseName));
       const isDep = rule.test.kind === "depreciation";
-      const accounts = allAccounts.filter((a) => (isDep ? a.key.includes("depreciation") : keys.has(a.key)));
+      const accounts = allAccounts.filter(
+        (a) => (isDep ? a.key.includes("depreciation") : keys.has(a.key)) && (!block.entityIds || block.entityIds.includes(a.entityId)),
+      );
       const presentNames = [...new Set(accounts.map((a) => a.name))];
       const ids = new Set(accounts.map((a) => a.id));
       let rows = entries.filter((e) => ids.has(e.acct.id));
@@ -875,7 +995,7 @@ export async function buildLedgerReview(opts: {
   }
 
   const byKey = new Map(blocks.map((b) => [b.key, b]));
-  const summary: SummaryResult[] = SUMMARY_ITEMS.map((item) => {
+  const summary: SummaryResult[] = checklist.summary.map((item) => {
     const rules = item.blocks.flatMap((k) => byKey.get(k)?.rules ?? []);
     const months: SummaryResult["months"] = {};
     for (const m of periodMonths) {
@@ -912,7 +1032,7 @@ export async function buildLedgerReview(opts: {
     months: reviewMonths,
     blocks,
     summary,
-    unruledHeads: UNRULED_HEADS,
+    unruledHeads: checklist.unruled,
     totals,
   };
 }
