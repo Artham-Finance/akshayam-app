@@ -209,7 +209,8 @@ async function download(container: HTMLElement, button: HTMLButtonElement) {
   const title = clean(heading?.textContent ?? "") || clean(document.querySelector("h1")?.textContent ?? "") || "Table";
   const page = clean(document.querySelector("h1")?.textContent ?? "") || title;
   const hint = heading?.parentElement?.querySelector("p, span")?.textContent;
-  const note = hint && hint !== heading?.textContent ? clean(hint) : undefined;
+  // the card's own hint, if it has a short one: a long message beside the table (a warning) is not a note
+  const note = hint && hint !== heading?.textContent && clean(hint).length <= 300 ? clean(hint) : undefined;
 
   const label = button.textContent;
   button.disabled = true;

@@ -14,6 +14,13 @@ import { ROWS, scorecardRowCodeFor } from "@/lib/reports/scorecard";
  *    it was shifted to (the ingest credits it there), so that vertical's actual collection is
  *    its own plus what it collects from CMRGA's receivables. `cmrgaCollected` is that second
  *    part, for the footnote that says so.
+ *
+ * A customer pays net of the tax it deducts (TDS) and the books clear the invoice for the cash
+ * plus that TDS, so the TDS is counted as settled here too (it is not a collection: no money
+ * came in for it, and it stays out of the verticals' collections). Without it an invoice whose
+ * customer deducted TDS would show the TDS as still open on the list while the receivables show
+ * it closed. A receipt's TDS is the TDS account debited on that receipt in the ledger, shared
+ * over the invoices it was applied to by what was applied to each.
  */
 
 export interface CmrgaInvoice {
@@ -28,6 +35,8 @@ export interface CmrgaInvoice {
   balance: number;
   /** what has come in on the invoice since, up to the week */
   collected: number;
+  /** the TDS the customer deducted on its receipts since, up to the week: settled, though no cash came in for it */
+  tds: number;
   /** the latest date a receipt came in */
   collectedOn: string | null;
   /** what is still open */
@@ -47,6 +56,7 @@ export interface CmrgaVertical {
   invoices: CmrgaInvoice[];
   balance: number;
   collected: number;
+  tds: number;
   balanceNow: number;
   books: number | null;
   expected: number;
@@ -63,9 +73,16 @@ export interface CmrgaMismatch {
 export interface CmrgaReceivablesResult {
   /** the date the receivables were shifted as at */
   asOf: string | null;
+  /**
+   * The date the collections, TDS and balance now are read up to: the receivables snapshot the check compares
+   * with, so "balance now" and "per receivables" are always of the same date; the week's end where there is no
+   * snapshot yet.
+   */
+  asAt: string;
   verticals: CmrgaVertical[];
   balance: number;
   collected: number;
+  tds: number;
   balanceNow: number;
   /**
    * The check that the list stays true to the real receivables: the balance the AR snapshot
@@ -109,7 +126,7 @@ export async function buildCmrgaReceivables(opts: {
           collected_on: string | null;
           books_as_of: string | null;
           books: number | null;
-          collected_to_books: number;
+          tds: number;
         }>(
           // Only the verticals in view: a vertical's head sees what was shifted to them, nobody else's.
           `select t.to_vertical_id, t.invoice_number, t.invoice_date::text, t.due_date::text,
@@ -118,15 +135,8 @@ export async function buildCmrgaReceivables(opts: {
                   coalesce(r.amount, 0)::float8 as collected, r.last_on::text as collected_on,
                   sn.as_of::text as books_as_of,
                   case when sn.as_of is not null then coalesce(bk.bal, 0)::float8 end as books,
-                  coalesce(rb.amount, 0)::float8 as collected_to_books
+                  coalesce(td.tds, 0)::float8 as tds
              from receivable_transfers t
-             left join lateral (
-               select sum(a.amount_base) as amount, max(p.payment_date) as last_on
-                 from payment_allocations a
-                 join payments p on p.id = a.payment_id
-                where a.entity_id = t.entity_id and a.invoice_number = t.invoice_number
-                  and p.payment_date > t.as_of and p.payment_date <= $2
-             ) r on true
              -- the receivables snapshot at the GL date: the latest on or before the week, if it is
              -- dated on or after the shift (an older one cannot show the shift's effect)
              left join lateral (
@@ -134,19 +144,46 @@ export async function buildCmrgaReceivables(opts: {
                  from ar_open_items o
                 where o.entity_id = t.entity_id and o.as_of <= $2 and o.as_of >= t.as_of
              ) sn on true
+             -- everything below is read up to that snapshot date, so the balance now and what the
+             -- receivables show are of the same date; the week's end where there is no snapshot yet
+             left join lateral (
+               select sum(a.amount_base) as amount, max(p.payment_date) as last_on
+                 from payment_allocations a
+                 join payments p on p.id = a.payment_id
+                where a.entity_id = t.entity_id and a.invoice_number = t.invoice_number
+                  and p.payment_date > t.as_of and p.payment_date <= coalesce(sn.as_of, $2::date)
+             ) r on true
              left join lateral (
                select sum(o.balance_base) as bal
                  from ar_open_items o
                 where o.entity_id = t.entity_id and o.invoice_number = t.invoice_number
                   and o.as_of = sn.as_of
              ) bk on true
+             -- the TDS the customer deducted on the receipts since the shift: the TDS accounts debited on the
+             -- receipt in the ledger, shared over the invoices the receipt was applied to by what each got
              left join lateral (
-               select sum(a.amount_base) as amount
-                 from payment_allocations a
-                 join payments p on p.id = a.payment_id
-                where a.entity_id = t.entity_id and a.invoice_number = t.invoice_number
-                  and p.payment_date > t.as_of and p.payment_date <= sn.as_of
-             ) rb on true
+               select sum(s.share) as tds
+                 from (
+                   select p.payment_date as d,
+                          coalesce(g.tds, 0) * a.amount_base / nullif(f.fee, 0) as share
+                     from payment_allocations a
+                     join payments p on p.id = a.payment_id
+                     left join lateral (
+                       select sum(x.debit - x.credit) as tds
+                         from gl_entries x join accounts xa on xa.id = x.account_id
+                        where x.entity_id = a.entity_id and x.txn_type = 'customer_payment'
+                          and x.txn_number = p.payment_number and xa.name ilike 'tds%'
+                     ) g on true
+                     left join lateral (
+                       select sum(a2.amount_base) as fee
+                         from payment_allocations a2
+                        where a2.payment_id = p.id and not a2.is_reimbursement
+                     ) f on true
+                    where a.entity_id = t.entity_id and a.invoice_number = t.invoice_number
+                      and not a.is_reimbursement
+                      and p.payment_date > t.as_of and p.payment_date <= coalesce(sn.as_of, $2::date)
+                 ) s
+             ) td on true
             where t.entity_id = any($1::int[]) and t.to_vertical_id = any($3::int[])
             order by t.balance desc, t.invoice_number`,
           [entity.memberIds, weekEnd, ids],
@@ -168,6 +205,7 @@ export async function buildCmrgaReceivables(opts: {
   for (const r of rows) {
     const balance = Number(r.balance);
     const collected = Number(r.collected);
+    const tds = Number(r.tds);
     const list = byVertical.get(r.to_vertical_id) ?? [];
     list.push({
       invoiceNumber: r.invoice_number,
@@ -178,10 +216,11 @@ export async function buildCmrgaReceivables(opts: {
       invoiceValue: Number(r.invoice_value),
       balance,
       collected,
+      tds,
       collectedOn: r.collected_on,
-      balanceNow: Math.max(0, balance - collected),
+      balanceNow: Math.max(0, balance - collected - tds),
       books: r.books === null ? null : Number(r.books),
-      expected: balance - Number(r.collected_to_books),
+      expected: balance - collected - tds,
     });
     byVertical.set(r.to_vertical_id, list);
   }
@@ -196,6 +235,7 @@ export async function buildCmrgaReceivables(opts: {
       invoices,
       balance: invoices.reduce((s, i) => s + i.balance, 0),
       collected: invoices.reduce((s, i) => s + i.collected, 0),
+      tds: invoices.reduce((s, i) => s + i.tds, 0),
       balanceNow: invoices.reduce((s, i) => s + i.balanceNow, 0),
       books: sumBooks(invoices),
       expected: invoices.reduce((s, i) => s + i.expected, 0),
@@ -216,9 +256,11 @@ export async function buildCmrgaReceivables(opts: {
 
   return {
     asOf: rows[0]?.as_of ?? null,
+    asAt: booksAsOf ?? weekEnd,
     verticals,
     balance: verticals.reduce((s, v) => s + v.balance, 0),
     collected: verticals.reduce((s, v) => s + v.collected, 0),
+    tds: verticals.reduce((s, v) => s + v.tds, 0),
     balanceNow: verticals.reduce((s, v) => s + v.balanceNow, 0),
     check: { booksAsOf, books, expected, difference: books - expected, mismatches },
   };

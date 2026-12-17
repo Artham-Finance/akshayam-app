@@ -43,14 +43,14 @@ export function CmrgaReceivablesTable({
           ) : agrees ? (
             <>
               Agrees with the receivables as at {dateLabel(check.booksAsOf!)}: the shifted balance less collections
-              is <span className="num font-semibold">{money(check.expected, 2)}</span>, and the receivables show
+              and TDS is <span className="num font-semibold">{money(check.expected, 2)}</span>, and the receivables show
               the same.
             </>
           ) : (
             <>
               Does not agree with the receivables as at {dateLabel(check.booksAsOf!)}: the receivables show{" "}
               <span className="num font-semibold">{money(check.books, 2)}</span>, the shifted balance less
-              collections is <span className="num font-semibold">{money(check.expected, 2)}</span> (difference{" "}
+              collections and TDS is <span className="num font-semibold">{money(check.expected, 2)}</span> (difference{" "}
               <span className="num font-semibold">{money(Math.abs(check.difference), 2)}</span>
               {check.difference < 0 ? " less" : " more"} in the receivables).
               {check.mismatches.length > 0 && (
@@ -78,7 +78,8 @@ export function CmrgaReceivablesTable({
                 <th className={clsx(th, "text-right")}>Invoices</th>
                 <th className={clsx(th, "text-right")}>Balance shifted{data.asOf ? ` (${dateLabel(data.asOf)})` : ""}</th>
                 <th className={clsx(th, "text-right")}>Collected since</th>
-                <th className={clsx(th, "text-right")}>Balance now</th>
+                <th className={clsx(th, "text-right")}>TDS deducted</th>
+                <th className={clsx(th, "text-right")}>Balance now ({dateLabel(data.asAt)})</th>
                 {withBooks && (
                   <th className={clsx(th, "text-right")}>Per receivables ({dateLabel(check.booksAsOf!)})</th>
                 )}
@@ -92,6 +93,9 @@ export function CmrgaReceivablesTable({
                   <td className="num border-b border-line px-2 py-2 text-right text-ink">{money(v.balance, 2)}</td>
                   <td className="num border-b border-line px-2 py-2 text-right text-ink">
                     {v.collected ? money(v.collected, 2) : "—"}
+                  </td>
+                  <td className="num border-b border-line px-2 py-2 text-right text-ink">
+                    {v.tds ? money(v.tds, 2) : "—"}
                   </td>
                   <td className="num border-b border-line px-2 py-2 text-right text-ink">{money(v.balanceNow, 2)}</td>
                   {withBooks && (
@@ -117,6 +121,9 @@ export function CmrgaReceivablesTable({
                   <td className="num border-t border-line-strong px-2 py-2 text-right">{money(data.balance, 2)}</td>
                   <td className="num border-t border-line-strong px-2 py-2 text-right">
                     {data.collected ? money(data.collected, 2) : "—"}
+                  </td>
+                  <td className="num border-t border-line-strong px-2 py-2 text-right">
+                    {data.tds ? money(data.tds, 2) : "—"}
                   </td>
                   <td className="num border-t border-line-strong px-2 py-2 text-right">{money(data.balanceNow, 2)}</td>
                   {withBooks && (
@@ -158,7 +165,8 @@ export function CmrgaReceivablesTable({
                   <th className={clsx(th, "text-right")}>Balance{data.asOf ? ` (${dateLabel(data.asOf)})` : ""}</th>
                   <th className={clsx(th, "text-right")}>Amount collected</th>
                   <th className={clsx(th, "text-left")}>Date of collection</th>
-                  <th className={clsx(th, "text-right")}>Balance now</th>
+                  <th className={clsx(th, "text-right")}>TDS deducted</th>
+                  <th className={clsx(th, "text-right")}>Balance now ({dateLabel(data.asAt)})</th>
                 </tr>
               </thead>
               <tbody>
@@ -183,6 +191,9 @@ export function CmrgaReceivablesTable({
                     <td className={clsx(td, "whitespace-nowrap text-ink-muted")}>
                       {i.collectedOn ? dateLabel(i.collectedOn) : "—"}
                     </td>
+                    <td className={clsx(td, "num text-right", i.tds ? "text-ink" : "text-ink-faint")}>
+                      {i.tds ? money(i.tds, 2) : "—"}
+                    </td>
                     <td className={clsx(td, "num text-right text-ink")}>{money(i.balanceNow, 2)}</td>
                   </tr>
                 ))}
@@ -200,6 +211,9 @@ export function CmrgaReceivablesTable({
                     {v.collected ? money(v.collected, 2) : "—"}
                   </td>
                   <td className="border-t border-line-strong px-2 py-2" />
+                  <td className="num border-t border-line-strong px-2 py-2 text-right">
+                    {v.tds ? money(v.tds, 2) : "—"}
+                  </td>
                   <td className="num border-t border-line-strong px-2 py-2 text-right">{money(v.balanceNow, 2)}</td>
                 </tr>
               </tfoot>

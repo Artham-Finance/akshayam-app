@@ -7,17 +7,20 @@ import { addSheet, createWorkbook, exportFilename, inferSums } from "@/lib/repor
 
 export const runtime = "nodejs";
 
+/** A heading or note read off the screen is cut to fit, not refused: a long message beside a table is no reason to fail the download. */
+const fitted = (max: number) => z.string().transform((s) => (s.length > max ? `${s.slice(0, max - 1)}…` : s));
+
 const Body = z.object({
   /** the page, e.g. "Receivables" */
-  page: z.string().max(120),
+  page: fitted(120),
   /** the card the table sits in, e.g. "Ageing" */
-  title: z.string().max(200),
+  title: fitted(200),
   /** a line of context the card gives: its hint, the date it is struck at */
-  note: z.string().max(300).optional(),
+  note: fitted(300).optional(),
   columns: z
     .array(
       z.object({
-        header: z.string().max(200),
+        header: fitted(200),
         type: z.enum(["text", "money", "percent", "date", "int"]),
       }),
     )
