@@ -28,7 +28,7 @@ export function CmrgaReceivablesTable({
     <div className="divide-y divide-line">
       <section className="px-4 py-3 sm:px-5">
         {/* The list must stay true to the real receivables: shifted balance less collections = what the receivables show. */}
-        <p
+        <div
           className={clsx(
             "mb-3 rounded-md px-3 py-2 text-[12px]",
             !withBooks ? "bg-surface-sunk text-ink-muted" : agrees ? "bg-positive-tint text-positive" : "bg-caution-tint text-caution",
@@ -43,30 +43,33 @@ export function CmrgaReceivablesTable({
           ) : agrees ? (
             <>
               Agrees with the receivables as at {dateLabel(check.booksAsOf!)}: the shifted balance less collections
-              and TDS is <span className="num font-semibold">{money(check.expected, 2)}</span>, and the receivables show
+              and TDS is <b className="num font-semibold">{money(check.expected, 2)}</b>, and the receivables show
               the same.
             </>
           ) : (
             <>
               Does not agree with the receivables as at {dateLabel(check.booksAsOf!)}: the receivables show{" "}
-              <span className="num font-semibold">{money(check.books, 2)}</span>, the shifted balance less
-              collections and TDS is <span className="num font-semibold">{money(check.expected, 2)}</span> (difference{" "}
-              <span className="num font-semibold">{money(Math.abs(check.difference), 2)}</span>
+              <b className="num font-semibold">{money(check.books, 2)}</b>, the shifted balance less
+              collections and TDS is <b className="num font-semibold">{money(check.expected, 2)}</b> (difference{" "}
+              <b className="num font-semibold">{money(Math.abs(check.difference), 2)}</b>
               {check.difference < 0 ? " less" : " more"} in the receivables).
-              {check.mismatches.length > 0 && (
-                <>
-                  {" "}
-                  Invoices that differ:{" "}
-                  {check.mismatches
-                    .slice(0, 6)
-                    .map((m) => `${m.invoiceNumber} (receivables ${money(m.books, 2)}, list ${money(m.expected, 2)})`)
-                    .join("; ")}
-                  {check.mismatches.length > 6 ? `; and ${check.mismatches.length - 6} more` : ""}.
-                </>
-              )}
+              {check.mismatches.length > 0 && <> Invoices that differ, and why:</>}
             </>
           )}
-        </p>
+          {check.mismatches.length > 0 && (
+            <ul className="mt-1.5 list-disc space-y-0.5 pl-5">
+              {check.mismatches.slice(0, 12).map((m) => (
+                <li key={m.invoiceNumber}>
+                  <b className="font-medium">{m.invoiceNumber}</b> ({m.customer}): receivables{" "}
+                  <b className="num">{money(m.books, 2)}</b>, list <b className="num">{money(m.expected, 2)}</b>
+                  {" — "}
+                  {m.reason}.
+                </li>
+              ))}
+              {check.mismatches.length > 12 && <li>and {check.mismatches.length - 12} more.</li>}
+            </ul>
+          )}
+        </div>
         <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-[0.1em] text-ink-muted">
           Summary — vertical wise
         </h3>

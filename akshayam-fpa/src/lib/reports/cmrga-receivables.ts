@@ -68,6 +68,10 @@ export interface CmrgaMismatch {
   customer: string;
   expected: number;
   books: number;
+  /** why the two differ, as far as the data shows */
+  kind: "credit_note" | "tds" | "no_receipt" | "books_higher" | "other";
+  /** the reason in words: a credit note, TDS, no receipt in the upload... */
+  reason: string;
 }
 
 export interface CmrgaReceivablesResult {
@@ -248,11 +252,71 @@ export async function buildCmrgaReceivables(opts: {
   const booksAsOf = rows.find((r) => r.books_as_of)?.books_as_of ?? null;
   const books = all.reduce((s, i) => s + (i.books ?? 0), 0);
   const expected = booksAsOf ? all.reduce((s, i) => s + i.expected, 0) : 0;
-  const mismatches: CmrgaMismatch[] = booksAsOf
-    ? all
-        .filter((i) => i.books !== null && Math.abs(i.books - i.expected) >= 0.5)
-        .map((i) => ({ invoiceNumber: i.invoiceNumber, customer: i.customer, expected: i.expected, books: i.books ?? 0 }))
-    : [];
+  const differing = booksAsOf ? all.filter((i) => i.books !== null && Math.abs(i.books - i.expected) >= 0.5) : [];
+
+  // A credit note applied against the invoice since the shift reduces what is open without any receipt.
+  const creditNotes = new Map<string, string[]>();
+  if (differing.length > 0 && booksAsOf) {
+    const cn = await query<{ invoice_number: string; credit_note_number: string; d: string }>(
+      `select x.invoice_number, x.credit_note_number, x.credit_note_date::text as d
+         from (
+           select invoice_number, credit_note_number, credit_note_date, entity_id from credit_note_register
+           union
+           select invoice_number, credit_note_number, credit_note_date, entity_id from credit_notes
+         ) x
+         join receivable_transfers t on t.entity_id = x.entity_id and t.invoice_number = x.invoice_number
+        where x.entity_id = any($1::int[]) and x.invoice_number = any($2::text[])
+          and x.credit_note_date > t.as_of and x.credit_note_date <= $3
+        order by x.credit_note_date`,
+      [entity.memberIds, differing.map((i) => i.invoiceNumber), booksAsOf],
+    );
+    for (const r of cn) {
+      const list = creditNotes.get(r.invoice_number) ?? [];
+      const label = `${r.credit_note_number} (${r.d})`;
+      if (!list.includes(label)) list.push(label);
+      creditNotes.set(r.invoice_number, list);
+    }
+  }
+
+  // The usual TDS rates, on the fee before GST (an invoice carries 18% GST over the fee).
+  const TDS_RATES = [1, 2, 5, 10, 20];
+  const mismatches: CmrgaMismatch[] = differing.map((i) => {
+    const gap = i.expected - (i.books ?? 0); // positive: the list still has it open, the receivables do not
+    const base = {
+      invoiceNumber: i.invoiceNumber,
+      customer: i.customer,
+      expected: i.expected,
+      books: i.books ?? 0,
+    };
+    const notes = creditNotes.get(i.invoiceNumber);
+    if (notes && gap > 0) {
+      return { ...base, kind: "credit_note", reason: `credit note ${notes.join(", ")} applied against it` };
+    }
+    if (gap < 0) {
+      return {
+        ...base,
+        kind: "books_higher",
+        reason: "the receivables show more open than the list: a receipt or credit in the upload that the books do not have yet",
+      };
+    }
+    const fee = i.balance / 1.18;
+    const rate = TDS_RATES.find((r) => Math.abs((fee * r) / 100 - gap) <= 1);
+    if (i.collected > 0 && rate !== undefined) {
+      return {
+        ...base,
+        kind: "tds",
+        reason: `TDS of ${rate}% deducted by the customer on the receipt, not found against it in the ledger`,
+      };
+    }
+    if (i.collected === 0) {
+      return {
+        ...base,
+        kind: "no_receipt",
+        reason: "settled in the books with no receipt in the payments upload: a customer credit applied, or a receipt not uploaded",
+      };
+    }
+    return { ...base, kind: "other", reason: "not explained by a receipt, TDS or a credit note: check the invoice in Zoho" };
+  });
 
   return {
     asOf: rows[0]?.as_of ?? null,
