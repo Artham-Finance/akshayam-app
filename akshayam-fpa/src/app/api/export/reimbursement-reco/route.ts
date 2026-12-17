@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
-import { getEntity } from "@/lib/entity";
-import { fyBounds, fyLabel } from "@/lib/period";
+import { getAvailableFinancialYears, getEntity } from "@/lib/entity";
+import { dateLabel } from "@/lib/format";
+import { fyLabel } from "@/lib/period";
+import { getReportingPeriod, ledgerWrittenTo } from "@/lib/reporting-period";
 import { buildReimbursementReco, type RecoRow } from "@/lib/reports/reimbursement-reco";
 import { addSheet, createWorkbook, exportFilename, type SheetColumn } from "@/lib/reports/xlsx";
 import { apiGuard } from "@/lib/auth/dal";
@@ -37,16 +39,18 @@ export async function GET(request: Request) {
   const { denied } = await apiGuard("reports.export");
   if (denied) return denied;
 
-  const url = new URL(request.url);
-  const fyParam = Number(url.searchParams.get("fy"));
-
   try {
     const entity = await getEntity();
-    const fyStartYear = Number.isFinite(fyParam) && fyParam > 0 ? fyParam : new Date().getFullYear();
-    const { start, end } = fyBounds(fyStartYear, entity.fy_start_month);
+    // The period comes from the same cookie the page reads, so the download is the screen it came from.
+    const availableYears = await getAvailableFinancialYears(entity.memberIds);
+    const preview = await getReportingPeriod(entity, availableYears);
+    const writtenTo = await ledgerWrittenTo(entity.memberIds, preview.fyStartYear);
+    const period = await getReportingPeriod(entity, availableYears, writtenTo);
+    const fyStartYear = period.fyStartYear;
+    const { start, end } = period;
 
     const reco = await buildReimbursementReco({ entity, start, end, fyStartYear });
-    const context = [entity.name, fyLabel(fyStartYear)];
+    const context = [entity.name, `${fyLabel(fyStartYear)} · ${dateLabel(start)} to ${dateLabel(end)}`];
 
     const workbook = createWorkbook();
     addSheet(workbook, {
