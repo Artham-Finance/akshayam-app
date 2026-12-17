@@ -326,11 +326,10 @@ export default async function RevenuePage({
         )
       )[0]?.exists === true;
 
-    // A compact summary card, not the full page: the whole financial year's
-    // running position (same scope /reimbursements itself uses), regardless
-    // of whatever period the header picker is showing.
+    // A compact summary card, not the full page: the same window /reimbursements reads, the period the
+    // header picker is showing (not the whole year, and not however far the ledger has been written).
     const reimbursementReco = (await hasReimbursementBillLines(entity.memberIds, entity.verticalIds))
-      ? await buildReimbursementReco({ entity, start: fyRange.start, end: fyRange.end, fyStartYear: fy })
+      ? await buildReimbursementReco({ entity, start, end, fyStartYear: fy })
       : null;
 
     const customerRows = customer
@@ -820,7 +819,7 @@ export default async function RevenuePage({
             <Card>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <CardTitle hint={`FY ${fy}-${String(fy + 1).slice(2)} · running position`}>
+                  <CardTitle hint={period.label}>
                     RE / RI Reconciliation
                   </CardTitle>
                   <p className="-mt-2 text-[12.5px] text-ink-muted">

@@ -2,7 +2,6 @@ import { DataTable, type Column } from "@/components/DataTable";
 import { Card, CardTitle, DownloadExcel, EmptyState, KpiTile, PageHeader } from "@/components/ui";
 import { getAvailableFinancialYears, getEntity } from "@/lib/entity";
 import { dateLabel, money } from "@/lib/format";
-import { fyBounds } from "@/lib/period";
 import { getReportingPeriod, ledgerWrittenTo } from "@/lib/reporting-period";
 import {
   buildReimbursementReco,
@@ -24,9 +23,10 @@ export const dynamic = "force-dynamic";
  * on it). Both are worklists in their own right; only the matched list is
  * "done".
  *
- * Scoped by the whole financial year, not the header's own period - a
- * reconciliation is a running position, not a month's slice, and narrowing it
- * to This Month would just hide most of both worklists.
+ * Scoped by the period the header has picked (the same window every other tab
+ * reads), not the whole financial year and not however far the ledger has been
+ * written: a reconciliation "to 30 Nov" counts the bills dated and RIs raised up
+ * to 30 Nov, even if December is already in the ledger.
  */
 export default async function ReimbursementsPage() {
   await requireEntityAccess();
@@ -61,7 +61,7 @@ export default async function ReimbursementsPage() {
   const preview = await getReportingPeriod(entity, availableYears);
   const writtenTo = await ledgerWrittenTo(entity.memberIds, preview.fyStartYear);
   const period = await getReportingPeriod(entity, availableYears, writtenTo);
-  const { start, end } = fyBounds(period.fyStartYear, entity.fy_start_month);
+  const { start, end } = period;
 
   const reco = await buildReimbursementReco({ entity, start, end, fyStartYear: period.fyStartYear });
   const showEntity = entity.isGroup;
@@ -84,7 +84,7 @@ export default async function ReimbursementsPage() {
     <>
       <PageHeader
         title="RE / RI Reconciliation"
-        subtitle={`${entity.name} · FY ${period.fyStartYear}-${String(period.fyStartYear + 1).slice(2)} · ledger posted through ${dateLabel(writtenTo ?? end)}`}
+        subtitle={`${entity.name} · FY ${period.fyStartYear}-${String(period.fyStartYear + 1).slice(2)} · ${dateLabel(start)} to ${dateLabel(end)}`}
         actions={<DownloadExcel href={`/api/export/reimbursement-reco?fy=${period.fyStartYear}`} />}
       />
 
@@ -137,7 +137,7 @@ export default async function ReimbursementsPage() {
           <DataTable
             columns={activeColumns}
             rows={reco.reNeedsRi.map(row)}
-            emptyMessage="Nothing outstanding — every RI-tagged expense this year has been raised."
+            emptyMessage="Nothing outstanding — every RI-tagged expense in this period has been raised."
           />
         </Card>
 
@@ -154,7 +154,7 @@ export default async function ReimbursementsPage() {
           <DataTable
             columns={activeColumns}
             rows={reco.riOnly.map(row)}
-            emptyMessage="Nothing outstanding — every RI raised this year has a matching bill line."
+            emptyMessage="Nothing outstanding — every RI raised in this period has a matching bill line."
           />
         </Card>
 

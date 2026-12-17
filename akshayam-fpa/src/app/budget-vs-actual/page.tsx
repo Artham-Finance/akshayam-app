@@ -238,8 +238,9 @@ export default async function BudgetVsActualPage({
       isAkshayam && (await hasReimbursementBillLines(entity.memberIds, entity.verticalIds))
         ? buildReimbursementReco({
             entity,
-            start: fyBounds(fy, entity.fy_start_month).start,
-            end: fyBounds(fy, entity.fy_start_month).end,
+            // the period the header has picked, as the RE / RI tab reads it
+            start: period.start,
+            end: period.end,
             fyStartYear: fy,
           })
         : null,
