@@ -60,8 +60,8 @@ export function CmrgaReceivablesTable({
           {showParked && (
             <>
               <p className="mt-1.5">
-                Settled in the receivables but not on the list, with the reason; parked in their own columns below so
-                that the balance now tallies with the receivables:
+                Settled in the receivables but not on the list, with the reason; counted as TDS deducted or parked in
+                the Paid earlier / credit column, so that the balance now tallies with the receivables:
               </p>
               <ul className="mt-1 list-disc space-y-0.5 pl-5">
                 {check.parked.slice(0, 12).map((m) => (
@@ -101,8 +101,7 @@ export function CmrgaReceivablesTable({
                 <th className={clsx(th, "text-right")}>Balance shifted{data.asOf ? ` (${dateLabel(data.asOf)})` : ""}</th>
                 <th className={clsx(th, "text-right")}>Collected since</th>
                 <th className={clsx(th, "text-right")}>TDS deducted</th>
-                {showParked && <th className={clsx(th, "text-right")}>TDS not in ledger</th>}
-                {showParked && <th className={clsx(th, "text-right")}>Credit / settled otherwise</th>}
+                {showParked && <th className={clsx(th, "text-right")}>Paid earlier / credit</th>}
                 <th className={clsx(th, "text-right")}>Balance now ({dateLabel(data.asAt)})</th>
                 {withBooks && (
                   <th className={clsx(th, "text-right")}>Per receivables ({dateLabel(check.booksAsOf!)})</th>
@@ -121,11 +120,6 @@ export function CmrgaReceivablesTable({
                   <td className="num border-b border-line px-2 py-2 text-right text-ink">
                     {v.tds ? money(v.tds, 2) : "—"}
                   </td>
-                  {showParked && (
-                    <td className="num border-b border-line px-2 py-2 text-right text-ink">
-                      {v.parkedTds ? money(v.parkedTds, 2) : "—"}
-                    </td>
-                  )}
                   {showParked && (
                     <td className="num border-b border-line px-2 py-2 text-right text-ink">
                       {v.parkedOther ? money(v.parkedOther, 2) : "—"}
@@ -159,11 +153,6 @@ export function CmrgaReceivablesTable({
                   <td className="num border-t border-line-strong px-2 py-2 text-right">
                     {data.tds ? money(data.tds, 2) : "—"}
                   </td>
-                  {showParked && (
-                    <td className="num border-t border-line-strong px-2 py-2 text-right">
-                      {data.parkedTds ? money(data.parkedTds, 2) : "—"}
-                    </td>
-                  )}
                   {showParked && (
                     <td className="num border-t border-line-strong px-2 py-2 text-right">
                       {data.parkedOther ? money(data.parkedOther, 2) : "—"}
@@ -210,8 +199,7 @@ export function CmrgaReceivablesTable({
                   <th className={clsx(th, "text-right")}>Amount collected</th>
                   <th className={clsx(th, "text-left")}>Date of collection</th>
                   <th className={clsx(th, "text-right")}>TDS deducted</th>
-                  {showParked && <th className={clsx(th, "text-right")}>TDS not in ledger</th>}
-                  {showParked && <th className={clsx(th, "text-right")}>Credit / settled otherwise</th>}
+                  {showParked && <th className={clsx(th, "text-right")}>Paid earlier / credit</th>}
                   <th className={clsx(th, "text-right")}>Balance now ({dateLabel(data.asAt)})</th>
                 </tr>
               </thead>
@@ -241,11 +229,6 @@ export function CmrgaReceivablesTable({
                       {i.tds ? money(i.tds, 2) : "—"}
                     </td>
                     {showParked && (
-                      <td className={clsx(td, "num text-right", i.parkedTds ? "text-ink" : "text-ink-faint")}>
-                        {i.parkedTds ? money(i.parkedTds, 2) : "—"}
-                      </td>
-                    )}
-                    {showParked && (
                       <td className={clsx(td, "num text-right", i.parkedOther ? "text-ink" : "text-ink-faint")}>
                         {i.parkedOther ? money(i.parkedOther, 2) : "—"}
                       </td>
@@ -270,11 +253,6 @@ export function CmrgaReceivablesTable({
                   <td className="num border-t border-line-strong px-2 py-2 text-right">
                     {v.tds ? money(v.tds, 2) : "—"}
                   </td>
-                  {showParked && (
-                    <td className="num border-t border-line-strong px-2 py-2 text-right">
-                      {v.parkedTds ? money(v.parkedTds, 2) : "—"}
-                    </td>
-                  )}
                   {showParked && (
                     <td className="num border-t border-line-strong px-2 py-2 text-right">
                       {v.parkedOther ? money(v.parkedOther, 2) : "—"}
