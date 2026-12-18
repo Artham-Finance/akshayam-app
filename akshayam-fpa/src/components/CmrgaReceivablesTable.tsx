@@ -24,6 +24,7 @@ export function CmrgaReceivablesTable({
   const { check } = data;
   const agrees = !!check.booksAsOf && Math.abs(check.difference) < 1 && check.mismatches.length === 0;
   const withBooks = !!check.booksAsOf;
+  const showParked = check.parked.length > 0;
   return (
     <div className="divide-y divide-line">
       <section className="px-4 py-3 sm:px-5">
@@ -56,6 +57,24 @@ export function CmrgaReceivablesTable({
               {check.mismatches.length > 0 && <> Invoices that differ, and why:</>}
             </>
           )}
+          {showParked && (
+            <>
+              <p className="mt-1.5">
+                Settled in the receivables but not on the list, with the reason; parked in their own columns below so
+                that the balance now tallies with the receivables:
+              </p>
+              <ul className="mt-1 list-disc space-y-0.5 pl-5">
+                {check.parked.slice(0, 12).map((m) => (
+                  <li key={m.invoiceNumber}>
+                    <b className="font-medium">{m.invoiceNumber}</b> ({m.customer}): <b className="num">{money(m.amount, 2)}</b>
+                    {" — "}
+                    {m.reason}.
+                  </li>
+                ))}
+                {check.parked.length > 12 && <li>and {check.parked.length - 12} more.</li>}
+              </ul>
+            </>
+          )}
           {check.mismatches.length > 0 && (
             <ul className="mt-1.5 list-disc space-y-0.5 pl-5">
               {check.mismatches.slice(0, 12).map((m) => (
@@ -82,6 +101,8 @@ export function CmrgaReceivablesTable({
                 <th className={clsx(th, "text-right")}>Balance shifted{data.asOf ? ` (${dateLabel(data.asOf)})` : ""}</th>
                 <th className={clsx(th, "text-right")}>Collected since</th>
                 <th className={clsx(th, "text-right")}>TDS deducted</th>
+                {showParked && <th className={clsx(th, "text-right")}>TDS not in ledger</th>}
+                {showParked && <th className={clsx(th, "text-right")}>Credit / settled otherwise</th>}
                 <th className={clsx(th, "text-right")}>Balance now ({dateLabel(data.asAt)})</th>
                 {withBooks && (
                   <th className={clsx(th, "text-right")}>Per receivables ({dateLabel(check.booksAsOf!)})</th>
@@ -100,6 +121,16 @@ export function CmrgaReceivablesTable({
                   <td className="num border-b border-line px-2 py-2 text-right text-ink">
                     {v.tds ? money(v.tds, 2) : "—"}
                   </td>
+                  {showParked && (
+                    <td className="num border-b border-line px-2 py-2 text-right text-ink">
+                      {v.parkedTds ? money(v.parkedTds, 2) : "—"}
+                    </td>
+                  )}
+                  {showParked && (
+                    <td className="num border-b border-line px-2 py-2 text-right text-ink">
+                      {v.parkedOther ? money(v.parkedOther, 2) : "—"}
+                    </td>
+                  )}
                   <td className="num border-b border-line px-2 py-2 text-right text-ink">{money(v.balanceNow, 2)}</td>
                   {withBooks && (
                     <td
@@ -128,6 +159,16 @@ export function CmrgaReceivablesTable({
                   <td className="num border-t border-line-strong px-2 py-2 text-right">
                     {data.tds ? money(data.tds, 2) : "—"}
                   </td>
+                  {showParked && (
+                    <td className="num border-t border-line-strong px-2 py-2 text-right">
+                      {data.parkedTds ? money(data.parkedTds, 2) : "—"}
+                    </td>
+                  )}
+                  {showParked && (
+                    <td className="num border-t border-line-strong px-2 py-2 text-right">
+                      {data.parkedOther ? money(data.parkedOther, 2) : "—"}
+                    </td>
+                  )}
                   <td className="num border-t border-line-strong px-2 py-2 text-right">{money(data.balanceNow, 2)}</td>
                   {withBooks && (
                     <td className="num border-t border-line-strong px-2 py-2 text-right">{money(check.books, 2)}</td>
@@ -169,6 +210,8 @@ export function CmrgaReceivablesTable({
                   <th className={clsx(th, "text-right")}>Amount collected</th>
                   <th className={clsx(th, "text-left")}>Date of collection</th>
                   <th className={clsx(th, "text-right")}>TDS deducted</th>
+                  {showParked && <th className={clsx(th, "text-right")}>TDS not in ledger</th>}
+                  {showParked && <th className={clsx(th, "text-right")}>Credit / settled otherwise</th>}
                   <th className={clsx(th, "text-right")}>Balance now ({dateLabel(data.asAt)})</th>
                 </tr>
               </thead>
@@ -197,6 +240,16 @@ export function CmrgaReceivablesTable({
                     <td className={clsx(td, "num text-right", i.tds ? "text-ink" : "text-ink-faint")}>
                       {i.tds ? money(i.tds, 2) : "—"}
                     </td>
+                    {showParked && (
+                      <td className={clsx(td, "num text-right", i.parkedTds ? "text-ink" : "text-ink-faint")}>
+                        {i.parkedTds ? money(i.parkedTds, 2) : "—"}
+                      </td>
+                    )}
+                    {showParked && (
+                      <td className={clsx(td, "num text-right", i.parkedOther ? "text-ink" : "text-ink-faint")}>
+                        {i.parkedOther ? money(i.parkedOther, 2) : "—"}
+                      </td>
+                    )}
                     <td className={clsx(td, "num text-right text-ink")}>{money(i.balanceNow, 2)}</td>
                   </tr>
                 ))}
@@ -217,6 +270,16 @@ export function CmrgaReceivablesTable({
                   <td className="num border-t border-line-strong px-2 py-2 text-right">
                     {v.tds ? money(v.tds, 2) : "—"}
                   </td>
+                  {showParked && (
+                    <td className="num border-t border-line-strong px-2 py-2 text-right">
+                      {v.parkedTds ? money(v.parkedTds, 2) : "—"}
+                    </td>
+                  )}
+                  {showParked && (
+                    <td className="num border-t border-line-strong px-2 py-2 text-right">
+                      {v.parkedOther ? money(v.parkedOther, 2) : "—"}
+                    </td>
+                  )}
                   <td className="num border-t border-line-strong px-2 py-2 text-right">{money(v.balanceNow, 2)}</td>
                 </tr>
               </tfoot>
