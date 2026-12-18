@@ -37,6 +37,10 @@ export interface CmrgaInvoice {
   collected: number;
   /** the TDS the customer deducted on its receipts since, up to the week: settled, though no cash came in for it */
   tds: number;
+  /** TDS the receivables show as settled but the ledger did not tie to the receipt: parked, see `parked` */
+  parkedTds: number;
+  /** settled in the books by a credit note, a customer credit or a receipt not in the upload: parked, see `parked` */
+  parkedOther: number;
   /** the latest date a receipt came in */
   collectedOn: string | null;
   /** what is still open */
@@ -57,9 +61,20 @@ export interface CmrgaVertical {
   balance: number;
   collected: number;
   tds: number;
+  parkedTds: number;
+  parkedOther: number;
   balanceNow: number;
   books: number | null;
   expected: number;
+}
+
+/** A difference with a known reason, parked in a column of its own so the table tallies with the receivables. */
+export interface CmrgaParked {
+  invoiceNumber: string;
+  customer: string;
+  amount: number;
+  kind: "credit_note" | "tds" | "no_receipt";
+  reason: string;
 }
 
 /** An invoice on which the receivables and the list disagree. */
@@ -87,6 +102,8 @@ export interface CmrgaReceivablesResult {
   balance: number;
   collected: number;
   tds: number;
+  parkedTds: number;
+  parkedOther: number;
   balanceNow: number;
   /**
    * The check that the list stays true to the real receivables: the balance the AR snapshot
@@ -99,7 +116,10 @@ export interface CmrgaReceivablesResult {
     books: number;
     expected: number;
     difference: number;
+    /** what is left that has no known reason */
     mismatches: CmrgaMismatch[];
+    /** what was parked, with the reason: it is in the TDS and credit columns, not in the difference */
+    parked: CmrgaParked[];
   };
 }
 
@@ -221,6 +241,8 @@ export async function buildCmrgaReceivables(opts: {
       balance,
       collected,
       tds,
+      parkedTds: 0,
+      parkedOther: 0,
       collectedOn: r.collected_on,
       balanceNow: Math.max(0, balance - collected - tds),
       books: r.books === null ? null : Number(r.books),
@@ -229,30 +251,11 @@ export async function buildCmrgaReceivables(opts: {
     byVertical.set(r.to_vertical_id, list);
   }
 
-  const sumBooks = (invoices: CmrgaInvoice[]) =>
-    invoices.some((i) => i.books === null) ? null : invoices.reduce((s, i) => s + (i.books ?? 0), 0);
-
-  const verticals: CmrgaVertical[] = [...byVertical.entries()]
-    .map(([verticalId, invoices]) => ({
-      verticalId,
-      label: labelFor(verticalId),
-      invoices,
-      balance: invoices.reduce((s, i) => s + i.balance, 0),
-      collected: invoices.reduce((s, i) => s + i.collected, 0),
-      tds: invoices.reduce((s, i) => s + i.tds, 0),
-      balanceNow: invoices.reduce((s, i) => s + i.balanceNow, 0),
-      books: sumBooks(invoices),
-      expected: invoices.reduce((s, i) => s + i.expected, 0),
-    }))
-    .sort((a, b) => order(a.verticalId) - order(b.verticalId) || b.balance - a.balance);
-
   // The check: the receivables against the list less what has been collected. A paisa of
   // rounding is not a difference.
-  const all = verticals.flatMap((v) => v.invoices);
+  const everyInvoice = [...byVertical.values()].flat();
   const booksAsOf = rows.find((r) => r.books_as_of)?.books_as_of ?? null;
-  const books = all.reduce((s, i) => s + (i.books ?? 0), 0);
-  const expected = booksAsOf ? all.reduce((s, i) => s + i.expected, 0) : 0;
-  const differing = booksAsOf ? all.filter((i) => i.books !== null && Math.abs(i.books - i.expected) >= 0.5) : [];
+  const differing = booksAsOf ? everyInvoice.filter((i) => i.books !== null && Math.abs(i.books - i.expected) >= 0.5) : [];
 
   // A credit note applied against the invoice since the shift reduces what is open without any receipt.
   const creditNotes = new Map<string, string[]>();
@@ -278,45 +281,66 @@ export async function buildCmrgaReceivables(opts: {
     }
   }
 
-  // The usual TDS rates, on the fee before GST (an invoice carries 18% GST over the fee).
-  const TDS_RATES = [1, 2, 5, 10, 20];
-  const mismatches: CmrgaMismatch[] = differing.map((i) => {
+  // Every difference with a known reason is parked in a column of its own (TDS, or credit / settled otherwise),
+  // so the balance now tallies with the receivables; what is left has no reason and stays a difference.
+  const TDS_RATES = [1, 2, 5, 10, 20]; // on the fee before GST (an invoice carries 18% GST over the fee)
+  const parked: CmrgaParked[] = [];
+  const mismatches: CmrgaMismatch[] = [];
+  for (const i of differing) {
     const gap = i.expected - (i.books ?? 0); // positive: the list still has it open, the receivables do not
-    const base = {
-      invoiceNumber: i.invoiceNumber,
-      customer: i.customer,
-      expected: i.expected,
-      books: i.books ?? 0,
-    };
     const notes = creditNotes.get(i.invoiceNumber);
-    if (notes && gap > 0) {
-      return { ...base, kind: "credit_note", reason: `credit note ${notes.join(", ")} applied against it` };
-    }
-    if (gap < 0) {
-      return {
-        ...base,
-        kind: "books_higher",
-        reason: "the receivables show more open than the list: a receipt or credit in the upload that the books do not have yet",
-      };
-    }
     const fee = i.balance / 1.18;
     const rate = TDS_RATES.find((r) => Math.abs((fee * r) / 100 - gap) <= 1);
-    if (i.collected > 0 && rate !== undefined) {
-      return {
-        ...base,
-        kind: "tds",
-        reason: `TDS of ${rate}% deducted by the customer on the receipt, not found against it in the ledger`,
-      };
+    const park = (kind: CmrgaParked["kind"], reason: string) => {
+      parked.push({ invoiceNumber: i.invoiceNumber, customer: i.customer, amount: gap, kind, reason });
+      if (kind === "tds") i.parkedTds = gap;
+      else i.parkedOther = gap;
+      i.expected -= gap;
+      i.balanceNow = Math.max(0, i.balance - i.collected - i.tds - i.parkedTds - i.parkedOther);
+    };
+    if (gap > 0 && notes) {
+      park("credit_note", `credit note ${notes.join(", ")} applied against it`);
+    } else if (gap > 0 && i.collected > 0 && rate !== undefined) {
+      park("tds", `TDS of ${rate}% deducted by the customer on the receipt, not found against it in the ledger`);
+    } else if (gap > 0 && i.collected === 0) {
+      park("no_receipt", "settled in the books with no receipt in the payments upload: a customer credit applied, or a receipt not uploaded");
+    } else {
+      mismatches.push({
+        invoiceNumber: i.invoiceNumber,
+        customer: i.customer,
+        expected: i.expected,
+        books: i.books ?? 0,
+        kind: gap < 0 ? "books_higher" : "other",
+        reason:
+          gap < 0
+            ? "the receivables show more open than the list: a receipt or credit in the upload that the books do not have yet"
+            : "not explained by a receipt, TDS or a credit note: check the invoice in Zoho",
+      });
     }
-    if (i.collected === 0) {
-      return {
-        ...base,
-        kind: "no_receipt",
-        reason: "settled in the books with no receipt in the payments upload: a customer credit applied, or a receipt not uploaded",
-      };
-    }
-    return { ...base, kind: "other", reason: "not explained by a receipt, TDS or a credit note: check the invoice in Zoho" };
-  });
+  }
+
+  const sumBooks = (invoices: CmrgaInvoice[]) =>
+    invoices.some((i) => i.books === null) ? null : invoices.reduce((s, i) => s + (i.books ?? 0), 0);
+
+  const verticals: CmrgaVertical[] = [...byVertical.entries()]
+    .map(([verticalId, invoices]) => ({
+      verticalId,
+      label: labelFor(verticalId),
+      invoices,
+      balance: invoices.reduce((s, i) => s + i.balance, 0),
+      collected: invoices.reduce((s, i) => s + i.collected, 0),
+      tds: invoices.reduce((s, i) => s + i.tds, 0),
+      parkedTds: invoices.reduce((s, i) => s + i.parkedTds, 0),
+      parkedOther: invoices.reduce((s, i) => s + i.parkedOther, 0),
+      balanceNow: invoices.reduce((s, i) => s + i.balanceNow, 0),
+      books: sumBooks(invoices),
+      expected: invoices.reduce((s, i) => s + i.expected, 0),
+    }))
+    .sort((a, b) => order(a.verticalId) - order(b.verticalId) || b.balance - a.balance);
+
+  const all = verticals.flatMap((v) => v.invoices);
+  const books = all.reduce((s, i) => s + (i.books ?? 0), 0);
+  const expected = booksAsOf ? all.reduce((s, i) => s + i.expected, 0) : 0;
 
   return {
     asOf: rows[0]?.as_of ?? null,
@@ -325,8 +349,10 @@ export async function buildCmrgaReceivables(opts: {
     balance: verticals.reduce((s, v) => s + v.balance, 0),
     collected: verticals.reduce((s, v) => s + v.collected, 0),
     tds: verticals.reduce((s, v) => s + v.tds, 0),
+    parkedTds: verticals.reduce((s, v) => s + v.parkedTds, 0),
+    parkedOther: verticals.reduce((s, v) => s + v.parkedOther, 0),
     balanceNow: verticals.reduce((s, v) => s + v.balanceNow, 0),
-    check: { booksAsOf, books, expected, difference: books - expected, mismatches },
+    check: { booksAsOf, books, expected, difference: books - expected, mismatches, parked },
   };
 }
 
