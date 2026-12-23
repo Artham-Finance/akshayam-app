@@ -434,6 +434,10 @@ export default async function RevenuePage({
       verticalId,
     });
 
+    // The headline for the collapsed card: what the top tens come to, against all fee revenue in the same verticals.
+    const topCustomerTotal = topCustomers.verticals.reduce((sum, v) => sum + v.top.reduce((x, r) => x + r.net, 0), 0);
+    const topCustomerRevenue = topCustomers.verticals.reduce((sum, v) => sum + v.net, 0);
+
     const fee = Number(totals?.fee ?? 0);
     const ri = Number(totals?.ri ?? 0);
     const cnFee = Number(credits?.fee ?? 0);
@@ -825,21 +829,41 @@ export default async function RevenuePage({
 
           {chosen && chosenPanel}
 
+          {/* Closed by default: the headline figure shows, the per-vertical tables open on a click. */}
           <Card>
-            <div className="flex flex-wrap items-baseline justify-between gap-3">
-              <CardTitle
-                hint={`${fyLabel(fy)} · ${dateLabel(fyRange.start)} to ${dateLabel((period.cumulative ?? period).end)} · month-wise, fee revenue net of credit notes`}
-              >
-                Top 10 customers by vertical
-              </CardTitle>
-              <a
-                href={withParams("/api/export/top-customers", params, { vertical: verticalId })}
-                className="mb-3 whitespace-nowrap rounded-md bg-navy px-2.5 py-1.5 text-[12px] font-medium text-ink-invert hover:bg-navy-deep"
-              >
-                Download Excel
-              </a>
-            </div>
-            <TopCustomersByVertical report={topCustomers} params={params} />
+            <details className="group">
+              <summary className="flex cursor-pointer list-none flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+                <span className="flex flex-wrap items-baseline gap-x-3">
+                  <h2 className="text-[13px] font-semibold uppercase tracking-[0.1em] text-ink-muted">
+                    Top 10 customers by vertical
+                  </h2>
+                  <span className="text-[11px] text-ink-faint">
+                    {fyLabel(fy)} · {dateLabel(fyRange.start)} to {dateLabel((period.cumulative ?? period).end)} · fee revenue net of credit notes
+                  </span>
+                </span>
+                <span className="flex items-baseline gap-3 text-[12.5px] text-ink">
+                  <span>
+                    <span className="num font-semibold">{compactINR(topCustomerTotal)}</span>{" "}
+                    <span className="text-ink-muted">
+                      from the top 10s · {percent(share(topCustomerTotal, topCustomerRevenue) ?? 0)} of fee revenue
+                    </span>
+                  </span>
+                  <span className="text-[11.5px] font-medium text-navy group-open:hidden">Show ▾</span>
+                  <span className="hidden text-[11.5px] font-medium text-navy group-open:inline">Hide ▴</span>
+                </span>
+              </summary>
+              <div className="mt-3 border-t border-line pt-3">
+                <div className="mb-3 flex justify-end">
+                  <a
+                    href={withParams("/api/export/top-customers", params, { vertical: verticalId })}
+                    className="whitespace-nowrap rounded-md bg-navy px-2.5 py-1.5 text-[12px] font-medium text-ink-invert hover:bg-navy-deep"
+                  >
+                    Download Excel
+                  </a>
+                </div>
+                <TopCustomersByVertical report={topCustomers} params={params} />
+              </div>
+            </details>
           </Card>
 
           {reimbursementReco && (
