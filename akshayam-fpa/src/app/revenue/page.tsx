@@ -3,6 +3,8 @@ import { BudgetTable } from "@/components/BudgetTable";
 import { Bar, DataTable, drillColumns, renderDrillRow } from "@/components/DataTable";
 import { CurrencySplit, type CurrencyRow } from "@/components/CurrencySplit";
 import { CustomerPicker } from "@/components/CustomerPicker";
+import { TopCustomersByVertical } from "@/components/TopCustomersByVertical";
+import { buildTopCustomersByVertical } from "@/lib/reports/top-customers";
 import { PeriodControls } from "@/components/PeriodControls";
 import { PeriodLink } from "@/components/PeriodLink";
 import { SetupRequired } from "@/components/SetupRequired";
@@ -424,6 +426,14 @@ export default async function RevenuePage({
         )
       : null;
 
+    // The ten biggest customers of each vertical for the year to the end of the chosen period.
+    const topCustomers = await buildTopCustomersByVertical({
+      entity,
+      start: fyRange.start,
+      end: (period.cumulative ?? period).end,
+      verticalId,
+    });
+
     const fee = Number(totals?.fee ?? 0);
     const ri = Number(totals?.ri ?? 0);
     const cnFee = Number(credits?.fee ?? 0);
@@ -814,6 +824,23 @@ export default async function RevenuePage({
           )}
 
           {chosen && chosenPanel}
+
+          <Card>
+            <div className="flex flex-wrap items-baseline justify-between gap-3">
+              <CardTitle
+                hint={`${fyLabel(fy)} · ${dateLabel(fyRange.start)} to ${dateLabel((period.cumulative ?? period).end)} · month-wise, fee revenue net of credit notes`}
+              >
+                Top 10 customers by vertical
+              </CardTitle>
+              <a
+                href={withParams("/api/export/top-customers", params, { vertical: verticalId })}
+                className="mb-3 whitespace-nowrap rounded-md bg-navy px-2.5 py-1.5 text-[12px] font-medium text-ink-invert hover:bg-navy-deep"
+              >
+                Download Excel
+              </a>
+            </div>
+            <TopCustomersByVertical report={topCustomers} params={params} />
+          </Card>
 
           {reimbursementReco && (
             <Card>
