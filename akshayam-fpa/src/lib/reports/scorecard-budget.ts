@@ -18,10 +18,13 @@ import type { FyMonth } from "@/lib/period";
  * cumulative range, is the sum of its months.
  *
  * The file carries revenue only. Collection is budgeted at 108% of revenue
- * (the firm's standing rule, applied to every vertical and entity), so the
- * collection budget the scorecard rates against is that multiple of the same
- * revised figure - otherwise a vertical whose revenue budget was cut would be
- * rated on collecting a figure its revenue no longer supports.
+ * (the firm's standing rule), so the collection budget the scorecard rates
+ * against is that multiple of the same revised figure - otherwise a vertical
+ * whose revenue budget was cut would be rated on collecting a figure its
+ * revenue no longer supports. Akshayam is the exception: only half of its
+ * revenue budget is held to the 108%, and the other half is budgeted as it is,
+ * which is 104% of its revenue (Rs 1.55 cr of revenue gives Rs 1.612 cr of
+ * collection, not Rs 1.674 cr). See collectionBudgetRatio.
  *
  * Keyed by the scorecard's own row code, per company. "Raja" is the AIF line of
  * RBJV and "Akshayam" the GIFT line of Akshayam; both land on the one
@@ -29,6 +32,25 @@ import type { FyMonth } from "@/lib/period";
  */
 
 export const COLLECTION_BUDGET_RATIO = 1.08;
+
+/** The share of Akshayam's revenue budget that the 108% applies to; the rest is collected as budgeted. */
+export const AKSHAYAM_RATIO_SHARE = 0.5;
+
+/**
+ * Collection budget as a multiple of revenue budget, for a company. RBJV is the
+ * firm's standing 108%. Akshayam applies the 108% to half of its revenue budget
+ * only and takes the other half as it is - 0.5 x 1.08 + 0.5 = 104%.
+ */
+export function collectionBudgetRatio(companySlug: string): number {
+  if (companySlug === "akshayam") {
+    return Math.round((AKSHAYAM_RATIO_SHARE * COLLECTION_BUDGET_RATIO + (1 - AKSHAYAM_RATIO_SHARE)) * 1e6) / 1e6;
+  }
+  return COLLECTION_BUDGET_RATIO;
+}
+
+/** The rule in words, for the notes on the pages and in the workbooks. */
+export const COLLECTION_RATIO_NOTE =
+  "108% of revenue (Akshayam: 104% - half of its revenue budget at 108%, the other half as it is)";
 
 type Quarters = [number, number, number, number];
 
@@ -83,20 +105,24 @@ export function scorecardBudgetFor(
   const revised = REVISED[fyStartYear];
   if (!revised) return null;
   let revenue = 0;
+  let collection = 0;
   for (const slug of companySlugs) {
     const quarters = revised.byCompany[slug]?.[rowCode];
     if (!quarters) continue;
-    for (const m of months) revenue += quarters[m.quarter - 1] / 3;
+    let own = 0;
+    for (const m of months) own += quarters[m.quarter - 1] / 3;
+    revenue += own;
+    collection += own * collectionBudgetRatio(slug);
   }
-  return { revenue, collection: revenue * COLLECTION_BUDGET_RATIO };
+  return { revenue, collection };
 }
 
 /**
  * The revised budget for one vertical over a week (Sunday to Saturday) - the
  * MAK meeting screen's budget. A month is a third of its quarter, and a day
  * is its month's share by calendar days, so a week that straddles two months
- * takes each month's rate for the days it spends in it. Collection is 108% of
- * revenue, as on the scorecard. Null where the year has no revised table.
+ * takes each month's rate for the days it spends in it. Collection is struck
+ * on the company's ratio of revenue, as on the scorecard. Null where the year has no revised table.
  */
 export function weeklyBudgetFor(
   companySlug: string,
@@ -105,6 +131,7 @@ export function weeklyBudgetFor(
   weekEnd: string,
 ): ScorecardBudget | null {
   let revenue = 0;
+  let collection = 0;
   let any = false;
   for (
     let t = new Date(`${weekStart}T00:00:00Z`).getTime();
@@ -122,9 +149,11 @@ export function weeklyBudgetFor(
     if (!quarters) continue;
     const quarter = Math.floor(((month - 4 + 12) % 12) / 3); // 0-3
     const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
-    revenue += quarters[quarter] / 3 / daysInMonth;
+    const day = quarters[quarter] / 3 / daysInMonth;
+    revenue += day;
+    collection += day * collectionBudgetRatio(companySlug);
   }
-  return any ? { revenue, collection: revenue * COLLECTION_BUDGET_RATIO } : null;
+  return any ? { revenue, collection } : null;
 }
 
 /**

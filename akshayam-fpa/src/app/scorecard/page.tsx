@@ -845,7 +845,7 @@ export default async function ScorecardPage({
                     Budgets are the {data.revisedBudgetSource}: each vertical&rsquo;s quarterly
                     revenue budget, spread evenly over the quarter&rsquo;s three months, summed over
                     the {data.window.months} month{data.window.months === 1 ? "" : "s"} shown;
-                    the collection budget is 108% of it. This applies to the scorecard only.
+                    the collection budget is 108% of it (Akshayam: 104% &ndash; half of its revenue budget at 108%, the other half as it is). This applies to the scorecard only.
                   </>
                 ) : (
                   <>Budgets are the annual figure × {data.window.months}/12.</>

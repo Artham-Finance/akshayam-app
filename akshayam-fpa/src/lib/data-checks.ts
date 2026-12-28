@@ -5,7 +5,7 @@ import { buildBudgetVsActualPnl } from "@/lib/reports/budget-pnl";
 import { buildProfitAndLoss } from "@/lib/reports/statements";
 import { fyMonths } from "@/lib/period";
 import {
-  COLLECTION_BUDGET_RATIO,
+  collectionBudgetRatio,
   REVISED_CONTROL_TOTALS,
   revisedCompanyTotal,
   revisedQuarterlyTable,
@@ -186,7 +186,7 @@ export async function runDataChecks(): Promise<DataCheck[]> {
             .reduce((sum, m) => sum + (pnlRevenue.budget[m.key] ?? 0), 0);
           const shown: [string, number, number][] = [
             ["Revenue tab", revenue.total.period.periodBudget, expected],
-            ["Collections tab", collection.total.period.periodBudget, expected * COLLECTION_BUDGET_RATIO],
+            ["Collections tab", collection.total.period.periodBudget, expected * collectionBudgetRatio(company.slug)],
             ["P&L revenue line", inPnl, expected],
           ];
           for (const [where, got, want] of shown) {

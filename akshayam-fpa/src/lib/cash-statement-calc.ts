@@ -112,7 +112,7 @@ export function buildLayout(opts: {
   const receipts: CashRow[] = [
     line("customers", "Receipts from customers", 1, "receipts", {
       hasChildren: true,
-      hint: "By vertical, the fee collections of the Collections tab. Forecast: the collection budget (108% of the revised revenue budget)",
+      hint: "By vertical, the fee collections of the Collections tab. Forecast: the collection budget (108% of the revised revenue budget; Akshayam 104%)",
     }),
     ...opts.verticals.map((v) =>
       line(`customers:${v.code}`, v.label, 1, "receipts", { parent: "customers" }),

@@ -314,7 +314,7 @@ export default async function WeeklyRatingsPage({
               </li>
               <li>
                 Weekly budget is the revised quarterly budget (30 Sep 2026), a third of it for each
-                month, spread over the days of the month; collection is 108% of it.
+                month, spread over the days of the month; collection is 108% of it (Akshayam: 104%, half at 108% and half as it is).
               </li>
               <li>
                 {measure === "revenue"
