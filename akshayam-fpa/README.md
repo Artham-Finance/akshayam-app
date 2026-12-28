@@ -100,7 +100,7 @@ numbers only some transactions, so for the rest the other side of an entry is
 found by its amount on the same day.
 
 The forecast starts from the budget - collections at 108% of the revised revenue
-budget by vertical, each group of expense shared over its heads by what the year
+budget (Akshayam 104%: half of it at 108%, half as it is) by vertical, each group of expense shared over its heads by what the year
 has spent on each - or from nil, and every cell of a company's statement is
 editable and saved (cash_forecast_inputs). The group is the sum of its companies.
 

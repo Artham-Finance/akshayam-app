@@ -99,7 +99,7 @@ function entityBlock(c: DigestContent, show: DigestSections): string {
     parts.push(
       section(
         "Collection — budget vs actual",
-        "Fee receipts; reimbursement recoveries are not counted. Budget is 108% of revenue budget.",
+        "Fee receipts; reimbursement recoveries are not counted. Budget is 108% of revenue budget (Akshayam: 104%).",
         c.collection.map(periodTable).join(""),
       ),
     );

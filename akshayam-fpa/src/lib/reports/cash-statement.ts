@@ -6,7 +6,7 @@ import { ledgerWrittenTo } from "@/lib/reporting-period";
 import { buildBalanceSheet } from "@/lib/reports/statements";
 import { ROWS, scorecardRowCodeFor } from "@/lib/reports/scorecard";
 import {
-  COLLECTION_BUDGET_RATIO,
+  collectionBudgetRatio,
   hasRevisedBudget,
   revisedBudgetForVertical,
 } from "@/lib/reports/scorecard-budget";
@@ -52,7 +52,7 @@ import {
  *    same kind, and what is left over is shared in proportion.
  *
  * The forecast, for the months after the last one posted, starts from the budget - collections at
- * 108% of the revised revenue budget by vertical, each group of expense (team cost, direct cost,
+ * 108% of the revised revenue budget (Akshayam 104%) by vertical, each group of expense (team cost, direct cost,
  * overheads) shared over its heads by what the year has spent on each - or from nil for the
  * statutory payments, and any cell can be overwritten (kept in cash_forecast_inputs). The group is
  * the sum of its companies, read only.
@@ -1406,14 +1406,14 @@ async function companyStatement(
 
   for (const m of months) {
     const k = m.key;
-    // Collections: 108% of the revised revenue budget, vertical by vertical.
+    // Collections: the revised revenue budget at the company's ratio (108%; Akshayam 104%), vertical by vertical.
     if (revisedOn) {
       for (const code of verticalCodes) {
         const b = revisedBudgetForVertical(company.slug, code, m.start, m.end);
         add(defaults, `customers:${code}`, k, b ? b.collection : 0);
       }
     } else {
-      add(defaults, "customers:none", k, budget("revenue", k) * COLLECTION_BUDGET_RATIO);
+      add(defaults, "customers:none", k, budget("revenue", k) * collectionBudgetRatio(company.slug));
     }
     add(defaults, "other_receipts", k, budget("other_income", k));
     // Each group of expense is shared over its heads by what the year has spent on each.

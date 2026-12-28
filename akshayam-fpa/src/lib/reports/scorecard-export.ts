@@ -6,7 +6,7 @@ import {
   type ScorecardResult,
   type ScorecardRow,
 } from "@/lib/reports/scorecard";
-import { COLLECTION_BUDGET_RATIO, revisedQuarterlyTable } from "@/lib/reports/scorecard-budget";
+import { COLLECTION_RATIO_NOTE, revisedQuarterlyTable } from "@/lib/reports/scorecard-budget";
 import { createWorkbook } from "@/lib/reports/xlsx";
 
 /**
@@ -260,7 +260,7 @@ export function buildScorecardWorkbook(input: ScorecardWorkbookInput): ExcelJS.W
       `${label} against budget`,
       [
         `Budget is the revised quarterly budget for the window (see "${S.budget}")` +
-          (label === "Collection" ? `, at ${Math.round(COLLECTION_BUDGET_RATIO * 100)}% of revenue` : "") +
+          (label === "Collection" ? `, at ${COLLECTION_RATIO_NOTE}` : "") +
           `. Actual is the ledger's ${label === "Revenue" ? "Revenue from Operations, net of credit notes" : "fee receipts, excluding reimbursement recoveries"}.`,
         "Rating: 4 at 100% or more of budget, 3 over 80%, 2 over 60%, 1 over 40%, otherwise 0.",
       ],
@@ -640,7 +640,7 @@ function addBudgetWorkings(
   title.font = { bold: true, size: 14, color: { argb: NAVY } };
   sheet.addRow([
     "The revised quarterly revenue budget (30 Sep 2026), a third of each quarter in each of its months. " +
-      `The window is the months flagged 1. Collection is ${Math.round(COLLECTION_BUDGET_RATIO * 100)}% of revenue. Rupees.`,
+      `The window is the months flagged 1. Collection is ${COLLECTION_RATIO_NOTE}, kept in the Collection ratio column. Rupees.`,
   ]).font = { size: 10, italic: true, color: { argb: GREY } };
   sheet.addRow([]);
 
@@ -663,6 +663,7 @@ function addBudgetWorkings(
     ...months.map((m) => m.label),
     "Revenue budget for the window",
     "Collection budget for the window",
+    "Collection ratio (collection ÷ revenue)",
   ]);
   header.height = 30;
   header.eachCell((cell, i) => {
@@ -694,17 +695,22 @@ function addBudgetWorkings(
       formula: `SUMPRODUCT(${monthCol(0)}${rowNo}:${monthCol(11)}${rowNo},${flags})`,
       result: revenue,
     });
+    // The ratio the row's collection budget stands at: 108%, or 104% where it is Akshayam's (a row that
+    // holds both companies' budgets sits between). Kept in a cell of its own so the collection figure is a
+    // formula off it, and a change of rule is one visible number.
+    const ratio = r.revenueBudget > 0 ? r.collectionBudget / r.revenueBudget : 1.08;
     cells.push({
-      formula: `${windowCol}${rowNo}*${COLLECTION_BUDGET_RATIO}`,
-      result: revenue * COLLECTION_BUDGET_RATIO,
+      formula: `${windowCol}${rowNo}*${letter(6 + 14)}${rowNo}`,
+      result: revenue * ratio,
     });
+    cells.push(ratio);
     cells.forEach((c, i) => {
-      if (i === 0) return;
+      if (i === 0 || i === cells.length - 1) return; // the label, and the ratio (not a rupee figure to add up)
       columnSums[i - 1] += typeof c === "number" ? c : typeof c === "object" ? (c.result as number) : 0;
     });
     const row = sheet.addRow(cells);
     row.eachCell({ includeEmpty: true }, (cell, i) => {
-      if (i > 1) cell.numFmt = RS2;
+      if (i > 1) cell.numFmt = i === 6 + 14 ? "0.0000" : RS2;
       cell.border = { bottom: { style: "hair", color: { argb: RULE } } };
     });
   });

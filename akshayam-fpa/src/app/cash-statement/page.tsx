@@ -152,7 +152,7 @@ export default async function CashStatementPage({
                 </li>
               )}
               <li>
-                <strong>Forecast</strong> months start from the budget: collections at 108% of the revised revenue budget, by
+                <strong>Forecast</strong> months start from the budget: collections at 108% of the revised revenue budget (Akshayam 104%: half at 108%, half as it is), by
                 vertical; each group of expense (team cost, direct cost, overheads) from the budgeted P&amp;L, shared over its heads
                 by what the year has spent on each. Statutory payments (TDS, GST, advance tax, professional tax, PF/ESI) and the
                 other lines start at nil.{" "}

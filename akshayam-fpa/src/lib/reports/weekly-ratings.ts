@@ -21,7 +21,7 @@ import { addDays, isLocked, ratingVsBudget, todayIst, type WeeklyMeasure } from 
  *  - Revenue: the ledger's revenue for the vertical in the week (the figure the
  *    Revenue tab's Actual is made of), against the weekly budget.
  *  - Collection: fee receipts allocated to the vertical in the week, against
- *    108% of the weekly revenue budget.
+ *    108% of the weekly revenue budget (Akshayam 104%, see collectionBudgetRatio).
  *
  * Receivables are not a measure of their own: they are what a collection is
  * committed out of. On the Collection measure each vertical carries the open
