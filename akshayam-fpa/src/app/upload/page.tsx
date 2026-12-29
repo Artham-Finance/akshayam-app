@@ -1,10 +1,13 @@
 import { SetupRequired } from "@/components/SetupRequired";
 import { UploadForm, type UploadKindInfo } from "@/components/UploadForm";
+import { ZohoSyncPanel } from "@/components/ZohoSyncPanel";
 import { CompanyOnly, Notice, PageHeader } from "@/components/ui";
 import { query } from "@/lib/db";
 import { getEntity } from "@/lib/entity";
 import { UPLOAD_KINDS } from "@/lib/upload-kinds";
 import { requirePermissionAndEntity } from "@/lib/auth/dal";
+import { zohoConfigured, zohoOrg } from "@/lib/zoho/client";
+import { latestRuns, syncEnabled } from "@/lib/zoho/sync";
 
 export const dynamic = "force-dynamic";
 
@@ -58,6 +61,9 @@ export default async function UploadPage() {
       };
     });
 
+    const showSync = zohoConfigured() && entity.verticalIds === null && zohoOrg(entity.slug) !== null;
+    const lastSync = showSync ? ((await latestRuns(entity.id))[0] ?? null) : null;
+
     return (
       <>
         <PageHeader
@@ -66,6 +72,20 @@ export default async function UploadPage() {
         />
 
         <div className="space-y-4">
+          {showSync && (
+            <ZohoSyncPanel
+              key={entity.id}
+              entityId={entity.id}
+              company={entity.name}
+              initial={lastSync}
+              schedule={
+                syncEnabled()
+                  ? `Automatic: Wednesday and Thursday, ${process.env.ZOHO_SYNC_HOUR ?? 18}:00 India time`
+                  : null
+              }
+            />
+          )}
+
           <Notice tone="info" title="Start with the general ledger">
             If you only upload one file, make it the general ledger — it produces the P&amp;L,
             balance sheet and cash flow on its own. Add the opening trial balance once so the

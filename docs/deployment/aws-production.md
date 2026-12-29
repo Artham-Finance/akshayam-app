@@ -185,6 +185,35 @@ admin, open `/api/digest/run` to see your own update in the browser, and POST
 `/api/digest/run?to=me` to have it emailed to yourself. `?to=all` sends to everyone now. Remove
 `DIGEST_TEST_TO` to go live. A run's outcome is in the `digest_runs` table and the PM2 log.
 
+## Zoho Books sync
+
+At 6 pm India time on Wednesdays and Thursdays the app reads five reports straight from Zoho Books, for
+RBJV and Akshayam, and loads them the way an upload would: General Ledger, Credit Notes and Payments
+Received from 1 April of the current financial year, Invoice Details from 01-04-2022, and AR Aging as of
+the day. Every other report is still uploaded by hand.
+
+All five are read and checked before any is loaded. A company is left as it was when a report cannot be
+read, answers for other dates than asked, does not balance, or returns under 80% of the rows it would
+replace. A failed evening is tried again after 20 minutes, three times at most. The outcome is on the
+Upload page, in `zoho_sync_runs` and in the PM2 log; the rows read are kept on the Download tab.
+
+The reports are the ones behind Zoho's Reports Center and are **not in Zoho's published API
+reference**, so Zoho may change them without notice. Uploading by hand always remains possible.
+
+To connect, on the server: run `node scripts/zoho-connect.mjs` in `/app/akshayam-fpa` with a new code
+from the Self Client at api-console.zoho.in (read-only scopes: `ZohoBooks.invoices.READ`,
+`ZohoBooks.customerpayments.READ`, `ZohoBooks.creditnotes.READ`, `ZohoBooks.contacts.READ`,
+`ZohoBooks.accountants.READ`, `ZohoBooks.settings.READ`, `ZohoBooks.reports.READ`). It writes the
+`ZOHO_*` keys to `.env.local`. The access is that of the Zoho login that made the code, and ends if
+that login is removed. Then `pm2 restart akshayam --update-env`, open Upload for each company and press
+**Compare with Zoho**, which changes nothing. When the figures agree, switch the timer on and restart:
+
+```
+ZOHO_SYNC_ENABLED=true
+ZOHO_SYNC_HOUR=18                  # optional: hour, India time (default 18)
+ZOHO_SYNC_ALERT_TO=you@your-domain # optional: emailed if all attempts fail (needs SMTP, above)
+```
+
 ## Teardown
 
 ```bash
