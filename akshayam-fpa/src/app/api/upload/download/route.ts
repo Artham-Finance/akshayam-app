@@ -75,7 +75,9 @@ export async function GET(request: Request) {
   const safe = row.original_name.replace(/[^\w.\- ]/g, "_");
   return new NextResponse(new Uint8Array(bytes), {
     headers: {
-      "Content-Type": row.original_name.toLowerCase().endsWith(".xls")
+      "Content-Type": row.original_name.toLowerCase().endsWith(".csv")
+        ? "text/csv; charset=utf-8" // the rows a Zoho Books sync read
+        : row.original_name.toLowerCase().endsWith(".xls")
         ? "application/vnd.ms-excel"
         : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
       "Content-Length": String(bytes.byteLength),

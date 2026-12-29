@@ -27,9 +27,10 @@ const SESSION_COOKIE = "fpa_session";
  * with a commit SHA of a public repository and nothing else.
  *
  * `/api/digest/run` is here because the app's own timer calls it without a session; the route
- * itself accepts only that timer's secret or a signed-in admin.
+ * itself accepts only that timer's secret or a signed-in admin. `/api/zoho-sync/run` is the same,
+ * for the Zoho Books sync, and accepts only the timer.
  */
-const PUBLIC_PATHS = ["/login", "/api/version", "/api/digest/run"];
+const PUBLIC_PATHS = ["/login", "/api/version", "/api/digest/run", "/api/zoho-sync/run"];
 
 export function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;

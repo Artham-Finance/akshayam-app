@@ -1250,7 +1250,12 @@ export async function commitArAging(
       `select max(as_of) as as_of from ar_open_items where entity_id = $1 and is_osb and as_of < $2`,
       [entityId, asOf],
     );
-    if (latestOsb.rows[0]?.as_of) {
+    // Already carried to this date by an earlier load today: carrying it again would double it.
+    const carried = await client.query(
+      "select 1 from ar_open_items where entity_id = $1 and is_osb and as_of = $2 limit 1",
+      [entityId, asOf],
+    );
+    if (latestOsb.rows[0]?.as_of && carried.rows.length === 0) {
       await client.query(
         `insert into ar_open_items
            (entity_id, upload_id, as_of, invoice_number, invoice_date, due_date, customer_name,
@@ -1524,6 +1529,11 @@ export async function projectRevenueFromLedger(
  * of the join may arrive first.
  */
 export async function linkByInvoice(client: PoolClient, entityId: number): Promise<void> {
+  // The rows this matches were written moments ago, in this same transaction, so the planner may
+  // still believe the tables are near empty and join them row by row: a first load of a year of
+  // receipts then runs for many minutes instead of a second.
+  await client.query("analyze invoice_register, invoice_lines, payments, ar_open_items, credit_notes");
+
   // invoice_lines and credit_notes no longer have is_reimbursement set from the
   // RI- prefix here: projectRevenueFromLedger sets it per row from the ledger
   // account the posting hit, which is right even when a mixed document puts
