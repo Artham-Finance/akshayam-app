@@ -205,7 +205,7 @@ export async function fetchGeneralLedger(zoho: ZohoClient, from: string, to: str
 
 export async function fetchInvoices(zoho: ZohoClient, from: string, to: string): Promise<InvoiceParseResult> {
   const cols =
-    "status date due_date invoice_number customer_name bcy_total amount_without_tax salesperson_name exchange_rate currency_code";
+    "status date due_date invoice_number customer_name amount_without_tax salesperson_name exchange_rate currency_code";
   const verticals = new Set<string>();
   // A year at a time: four years of invoices are a dozen slow pages one after another.
   const spans: [string, string][] = [];
@@ -246,7 +246,10 @@ export async function fetchInvoices(zoho: ZohoClient, from: string, to: string):
             currency: text(r.currency_code) ?? "INR",
             exchangeRate: amount(r.exchange_rate, "invoice rate") || 1,
             amountBase: amount(r.amount_without_tax, "invoice amount"),
-            totalBase: amount(r.bcy_total, "invoice total"),
+            // Without tax, as an uploaded file leaves it (its bcy_total column is not one the parser
+            // reads). The ledger's own invoice values, which this is weighed against when a receipt
+            // is split over several invoices, are without tax too.
+            totalBase: amount(r.amount_without_tax, "invoice amount"),
             status: text(r.status),
           };
         },
