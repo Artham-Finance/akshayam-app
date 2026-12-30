@@ -55,6 +55,11 @@ import { extractRiRefs, normaliseRiRef } from "@/lib/parse/reimbursement-bills";
  *   - the number is for this year and genuinely is not on the ledger - the
  *     one case that is actually an outstanding RI to raise.
  *
+ * A VOID invoice is never considered. An RI that was voided in Zoho has no
+ * posting on the ledger, so a cost naming it would sit in the first group for
+ * good; it is read off the Invoice Details register (status "void") and left
+ * out of every group, on either side of the match.
+ *
  * Lumping all three together buries the real worklist under noise this tool
  * cannot resolve on its own, so they are split by the reference's own FY code
  * rather than left for a reader to triage by eye.
@@ -169,7 +174,7 @@ export async function buildReimbursementReco(opts: {
   const { entity, start, end, fyStartYear } = opts;
   const thisFyCode = currentFyCode(fyStartYear);
 
-  const [reRows, pettyCashRows, bankPaidRows, riRows] = await Promise.all([
+  const [reRows, pettyCashRows, bankPaidRows, riRows, voidRows] = await Promise.all([
     query<ReRow>(
       `select r.entity_id, e.name as entity_name, to_char(r.bill_date, 'YYYY-MM-DD') as bill_date,
               r.vendor_name, r.bill_number, r.description, r.customer_name, r.amount, r.ri_references
@@ -227,7 +232,20 @@ export async function buildReimbursementReco(opts: {
         order by g.txn_date`,
       [entity.memberIds, start, end],
     ),
+    // RI numbers voided in Zoho: every register row for the number says void.
+    // The register is not bounded by the period - a bill dated one month can
+    // name an RI raised and voided in another.
+    query<{ entity_id: number; invoice_number: string }>(
+      `select entity_id, invoice_number
+         from invoice_register
+        where entity_id = any($1::int[]) and invoice_number ilike 'RI-%'
+        group by entity_id, invoice_number
+       having bool_and(lower(coalesce(status, '')) = 'void')`,
+      [entity.memberIds],
+    ),
   ]);
+
+  const voided = new Set(voidRows.map((r) => `${r.entity_id}|${normaliseRiRef(r.invoice_number)}`));
 
   // True once a row's vertical is known to be one this login can see -
   // always true for a company-wide login, since entity.verticalIds is then
@@ -291,6 +309,7 @@ export async function buildReimbursementReco(opts: {
     // up with a properly-prefixed reference on the RE side.
     if (/^\d{3,4}-\d{3,4}$/.test(normalised)) normalised = `RI-${normalised}`;
     const key = `${r.entity_id}|${normaliseRiRef(normalised)}`;
+    if (voided.has(key)) continue; // a voided RI is not an RI
     riPool.set(key, {
       entityId: r.entity_id,
       entityName: r.entity_name,
@@ -309,7 +328,12 @@ export async function buildReimbursementReco(opts: {
   const rePriorYear: RecoRow[] = [];
 
   for (const re of reCandidates) {
-    const refs = re.ri_references;
+    // A reference to a voided RI counts for nothing. A line that names only
+    // voided RIs is not considered at all; one that names a voided and a live
+    // RI is read as naming the live one.
+    const named = re.ri_references;
+    const refs = named.filter((ref) => !voided.has(`${re.entity_id}|${normaliseRiRef(ref)}`));
+    if (named.length > 0 && refs.length === 0) continue;
     const isBankPaid = re.vendor === "Bank payment";
     let anyMatched = false;
 

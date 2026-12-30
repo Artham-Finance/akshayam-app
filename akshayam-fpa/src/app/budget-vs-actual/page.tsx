@@ -526,7 +526,7 @@ export default async function BudgetVsActualPage({
               <div className="px-4 pb-4 sm:px-5">
                 <p className="text-[12.5px] text-ink-muted">
                   <span className="font-medium text-caution">
-                    {reimbursementReco.totals.reNeedsRiCount} RI still need raising
+                    {reimbursementReco.totals.reNeedsRiCount} RI number not on the ledger
                   </span>{" "}
                   ({money(reimbursementReco.totals.reNeedsRiAmount)}) ·{" "}
                   <span className="font-medium text-caution">
