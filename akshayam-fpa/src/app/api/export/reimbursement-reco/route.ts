@@ -54,8 +54,8 @@ export async function GET(request: Request) {
 
     const workbook = createWorkbook();
     addSheet(workbook, {
-      name: "RI still needs raising",
-      title: "RI still needs raising",
+      name: "RI number not on ledger",
+      title: "RI number not on the ledger",
       context: [...context, `${reco.totals.reNeedsRiCount} line(s)`],
       columns: COLUMNS,
       rows: rowsOf(reco.reNeedsRi),

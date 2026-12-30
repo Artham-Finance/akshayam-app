@@ -90,7 +90,7 @@ export default async function ReimbursementsPage() {
 
       <div className="mb-6 grid grid-cols-1 gap-3 sm:grid-cols-3">
         <KpiTile
-          label="RI still needs raising"
+          label="RI number not on the ledger"
           value={reco.totals.reNeedsRiCount}
           note={money(reco.totals.reNeedsRiAmount)}
           tone={reco.totals.reNeedsRiCount > 0 ? "caution" : "positive"}
@@ -127,17 +127,19 @@ export default async function ReimbursementsPage() {
             <CardTitle
               hint={`${reco.totals.reNeedsRiCount} line(s) · ${money(reco.totals.reNeedsRiAmount)}`}
             >
-              RI still needs raising
+              RI number not on the ledger
             </CardTitle>
             <p className="-mt-2 mb-3 text-[11.5px] text-ink-muted">
-              Booked to a reimbursement account, names an RI number for this financial year, and
-              that number is not on the ledger — the real worklist: these are outstanding.
+              Booked to a reimbursement account and names an RI number for this financial year, but
+              no invoice with that number is on the ledger — the real worklist. Either the RI was
+              never raised, it was raised under another number, or the number on the cost is wrong.
+              Void invoices are never considered.
             </p>
           </div>
           <DataTable
             columns={activeColumns}
             rows={reco.reNeedsRi.map(row)}
-            emptyMessage="Nothing outstanding — every RI-tagged expense in this period has been raised."
+            emptyMessage="Nothing outstanding — every RI number named on a cost is on the ledger."
           />
         </Card>
 
